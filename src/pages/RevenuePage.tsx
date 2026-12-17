@@ -1,0 +1,215 @@
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
+import { parseMoneyToMinor, minorToInput, formatMoney } from "@shared/money";
+import { CURRENCIES, type RevenueRecord } from "@shared/types";
+import { Field } from "@/components/forms";
+import { ConfirmDialog } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
+import { useAuth } from "@/context/AuthContext";
+import { useFilters, useHeaderAction } from "@/context/FilterContext";
+import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
+import { canWriteFinancials, hasCompanyAccess } from "@/lib/permissions";
+import { controlClass, errorMessage } from "@/lib/utils";
+import { listCategories, listProducts, listRevenue, newId, saveRevenue, voidRevenue } from "@/services/api";
+import { toast } from "sonner";
+
+const schema = z.object({
+  productId: z.string().min(1, "Choose a product."),
+  categoryId: z.string().min(1, "Choose a category."),
+  amount: z.string().min(1, "Enter an amount."),
+  currency: z.string().length(3),
+  transactionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a date."),
+  financialPeriod: z.string().regex(/^\d{4}-\d{2}$/, "Use YYYY-MM."),
+  description: z.string().max(500),
+  referenceNumber: z.string().max(60),
+});
+type FormValues = z.infer<typeof schema>;
+
+export default function RevenuePage() {
+  const { profile } = useAuth();
+  const { currency, period, productId } = useFilters();
+  const client = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [showVoid, setShowVoid] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<RevenueRecord | null>(null);
+  const [confirm, setConfirm] = useState<RevenueRecord | null>(null);
+  const [pending, setPending] = useState(false);
+  const company = profile ? hasCompanyAccess(profile) : false;
+  const scope = useMemo(() => {
+    if (!profile) return { company: false, productIds: [] as string[] };
+    if (company && productId === "all") return { company: true, productIds: [] as string[] };
+    return { company: false, productIds: productId === "all" ? profile.productIds : [productId] };
+  }, [profile, company, productId]);
+  const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
+  const categories = useQuery({ queryKey: ["categories", "revenue"], queryFn: () => listCategories("revenue_categories") });
+  const revenue = useQuery({ queryKey: ["revenue", currency, period, scope.company, scope.productIds.join("|")], enabled: !!profile, queryFn: () => listRevenue(currency, period, scope) });
+  const writable = profile ? canWriteFinancials(profile.role) : false;
+  const form = useForm<FormValues>({ resolver: zodResolver(schema) });
+  const name = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
+  const categoryName = (id: string) => categories.data?.find((category) => category.id === id)?.name ?? id;
+  const rows = (revenue.data ?? [])
+    .filter((record) => (showVoid || record.status === "posted") && `${record.description} ${record.referenceNumber} ${name(record.productId)}`.toLowerCase().includes(search.toLowerCase()))
+    .sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
+  const pageCount = Math.max(1, Math.ceil(rows.length / 25));
+  const visible = rows.slice(page * 25, page * 25 + 25);
+  const exportRows = rows.filter((record) => record.status === "posted").map((record) => ({
+    Date: record.transactionDate,
+    Product: name(record.productId),
+    Category: categoryName(record.categoryId),
+    Amount: majorUnits(record.amountMinor),
+    Currency: record.currency,
+    Description: record.description,
+    Reference: record.referenceNumber,
+  }));
+  useHeaderAction(useMemo(() => ({ label: "Export CSV", onClick: () => exportCsv(`bayiq-revenue-${period}.csv`, exportRows) }), [exportRows, period]));
+
+  function start(record?: RevenueRecord) {
+    setEditing(record ?? null);
+    form.reset(record ? {
+      productId: record.productId,
+      categoryId: record.categoryId,
+      amount: minorToInput(record.amountMinor),
+      currency: record.currency,
+      transactionDate: record.transactionDate,
+      financialPeriod: record.financialPeriod,
+      description: record.description,
+      referenceNumber: record.referenceNumber,
+    } : {
+      productId: productId === "all" ? "" : productId,
+      categoryId: categories.data?.[0]?.id ?? "",
+      amount: "",
+      currency,
+      transactionDate: `${period}-01`,
+      financialPeriod: period,
+      description: "",
+      referenceNumber: "",
+    });
+    setOpen(true);
+  }
+
+  async function submit(values: FormValues) {
+    if (!profile) return;
+    let amountMinor = 0;
+    try {
+      amountMinor = parseMoneyToMinor(values.amount);
+      if (amountMinor === 0) throw new Error("Amount cannot be zero. Use a negative amount for a refund.");
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return;
+    }
+    setPending(true);
+    try {
+      await saveRevenue({
+        id: editing?.id ?? newId("revenue"),
+        ...values,
+        amountMinor,
+        illustrative: editing?.illustrative ?? false,
+        createdBy: editing?.createdBy ?? profile.id,
+        createdAt: editing?.createdAt ?? new Date().toISOString(),
+        status: editing?.status ?? "posted",
+      }, profile.id);
+      await client.invalidateQueries();
+      toast.success(editing ? "Revenue updated" : "Revenue added");
+      setOpen(false);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function remove() {
+    if (!confirm) return;
+    setPending(true);
+    try {
+      await voidRevenue(confirm);
+      await client.invalidateQueries();
+      toast.success("Revenue removed from active totals");
+      setConfirm(null);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (!profile) return null;
+  if (revenue.isLoading) return <LoadingBlock />;
+  if (revenue.error) return <ErrorNote message={errorMessage(revenue.error)} />;
+  const choices = (products.data ?? []).filter((product) => !product.archived && product.status !== "discontinued");
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search revenue" className={`${controlClass} max-w-xs`} />
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showVoid} onChange={(event) => setShowVoid(event.target.checked)} /> Show removed</label>
+        <Button variant="secondary" onClick={() => exportExcel(`bayiq-revenue-${period}.xlsx`, exportRows, "Revenue")}>Export Excel</Button>
+        {writable ? <Button onClick={() => start()}>Add revenue</Button> : <span className="text-sm text-[#667085]">Read only</span>}
+      </div>
+      {visible.length === 0 ? <EmptyState title="No revenue in this month" body="Revenue posted for the selected period and currency appears here." /> : (
+        <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
+          <table className="w-full min-w-[860px] text-sm">
+            <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
+              <tr>{["Date", "Product", "Category", "Amount", "Currency", "Description", "Reference", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+            </thead>
+            <tbody>
+              {visible.map((record) => (
+                <tr key={record.id} className="border-b border-[#F2F4F7]">
+                  <td className="px-3 py-3">{record.transactionDate}</td>
+                  <td className="px-3 py-3">{name(record.productId)}</td>
+                  <td className="px-3 py-3">{categoryName(record.categoryId)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
+                  <td className="px-3 py-3">{record.currency}</td>
+                  <td className="px-3 py-3">{record.description || "—"}{record.status === "void" ? " · Removed" : ""}</td>
+                  <td className="px-3 py-3">{record.referenceNumber || "—"}</td>
+                  <td className="px-3 py-3 text-right">
+                    {writable && record.status === "posted" ? (
+                      <>
+                        <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record)}>Edit</button>
+                        <button type="button" className="text-rose-700" onClick={() => setConfirm(record)}>Remove</button>
+                      </>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Pagination page={Math.min(page, pageCount - 1)} pageCount={pageCount} total={rows.length} onPage={setPage} />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader title={editing ? "Edit revenue" : "Add revenue"} description="Use a negative amount for a refund or credit. Different currencies are not combined." />
+          <form className="grid gap-4 md:grid-cols-2" onSubmit={form.handleSubmit((values) => void submit(values))}>
+            <Field label="Product" error={form.formState.errors.productId?.message}>
+              <select className={controlClass} {...form.register("productId")}>{choices.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}</select>
+            </Field>
+            <Field label="Revenue category" error={form.formState.errors.categoryId?.message}>
+              <select className={controlClass} {...form.register("categoryId")}>{(categories.data ?? []).filter((category) => category.active).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select>
+            </Field>
+            <Field label="Amount" error={form.formState.errors.amount?.message} hint="Negative amounts are refunds."><input className={controlClass} inputMode="decimal" {...form.register("amount")} /></Field>
+            <Field label="Currency" error={form.formState.errors.currency?.message}>
+              <select className={controlClass} {...form.register("currency")}>{CURRENCIES.map((item) => <option key={item}>{item}</option>)}</select>
+            </Field>
+            <Field label="Revenue date" error={form.formState.errors.transactionDate?.message}><input type="date" className={controlClass} {...form.register("transactionDate")} /></Field>
+            <Field label="Financial month" error={form.formState.errors.financialPeriod?.message}><input type="month" className={controlClass} {...form.register("financialPeriod")} /></Field>
+            <Field label="Description" error={form.formState.errors.description?.message}><input className={controlClass} {...form.register("description")} /></Field>
+            <Field label="Reference number" error={form.formState.errors.referenceNumber?.message}><input className={controlClass} {...form.register("referenceNumber")} /></Field>
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
+              <Button disabled={pending} type="submit">{pending ? "Saving…" : "Save revenue"}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog open={!!confirm} onOpenChange={(next) => { if (!next) setConfirm(null); }} title="Remove this revenue record?" description="It will leave active totals and stay in the history as a removed record. This changes the dashboard." confirmLabel="Remove" destructive pending={pending} onConfirm={() => void remove()} />
+    </div>
+  );
+}

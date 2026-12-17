@@ -1,0 +1,312 @@
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Papa from "papaparse";
+import { useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
+import { toast } from "sonner";
+import * as XLSX from "xlsx";
+import { z } from "zod";
+import { formatBps, formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
+import { currentPeriod } from "@shared/periods";
+import { CURRENCIES, EMPLOYMENT_STATUSES, type Employee, type EmployeeAllocation } from "@shared/types";
+import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
+import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { useAuth } from "@/context/AuthContext";
+import { useFilters } from "@/context/FilterContext";
+import { exportCsv, majorUnits } from "@/lib/export";
+import { EMPLOYMENT_LABEL } from "@/lib/labels";
+import { canViewSalaries, canWriteFinancials } from "@/lib/permissions";
+import { controlClass, errorMessage } from "@/lib/utils";
+import { carryForwardAllocations, getSummary, listAllocations, listEmployees, listProducts, newId, saveAllocation, saveEmployee } from "@/services/api";
+
+const schema = z.object({
+  employeeCode: z.string().trim().min(2, "Enter an employee ID.").max(20),
+  name: z.string().trim().min(2, "Enter a name.").max(80),
+  designation: z.string().trim().min(2, "Enter a designation.").max(80),
+  team: z.string().trim().min(2, "Enter a team.").max(80),
+  employmentStatus: z.enum(EMPLOYMENT_STATUSES),
+  joiningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a joining date."),
+  monthlyCost: z.string().min(1, "Enter the monthly cost."),
+  currency: z.string().length(3),
+});
+
+export default function EmployeesPage() {
+  const { profile } = useAuth();
+  const { currency, period } = useFilters();
+  const client = useQueryClient();
+  const allowed = profile ? canViewSalaries(profile.role) : false;
+  const writable = profile ? canWriteFinancials(profile.role) : false;
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<Employee | null>(null);
+  const [allocating, setAllocating] = useState<Employee | null>(null);
+  const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
+  const [importRows, setImportRows] = useState<Record<string, string>[]>([]);
+  const [pending, setPending] = useState(false);
+  const employees = useQuery({ queryKey: ["employees"], queryFn: listEmployees, enabled: allowed });
+  const allocations = useQuery({ queryKey: ["allocations", currency, period], queryFn: () => listAllocations(currency, period), enabled: allowed });
+  const products = useQuery({ queryKey: ["products"], queryFn: listProducts, enabled: allowed });
+  const summary = useQuery({ queryKey: ["summary", currency, period, "company"], queryFn: () => getSummary(currency, period, null), enabled: allowed });
+  const form = useForm({ resolver: zodResolver(schema) });
+  const filtered = (employees.data ?? []).filter((employee) => `${employee.name} ${employee.employeeCode} ${employee.team}`.toLowerCase().includes(search.toLowerCase()));
+  const visible = filtered.slice(page * 25, page * 25 + 25);
+  const weights = (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }));
+
+  function start(employee?: Employee) {
+    setEditing(employee ?? null);
+    form.reset({
+      employeeCode: employee?.employeeCode ?? "",
+      name: employee?.name ?? "",
+      designation: employee?.designation ?? "",
+      team: employee?.team ?? "",
+      employmentStatus: employee?.employmentStatus ?? "active",
+      joiningDate: employee?.joiningDate ?? new Date().toISOString().slice(0, 10),
+      monthlyCost: employee ? minorToInput(employee.monthlyCostMinor) : "",
+      currency: employee?.currency ?? currency,
+    });
+    setOpen(true);
+  }
+
+  async function submit(values: z.infer<typeof schema>) {
+    if (!profile) return;
+    let monthlyCostMinor = 0;
+    try {
+      monthlyCostMinor = parseMoneyToMinor(values.monthlyCost);
+      if (monthlyCostMinor < 0) throw new Error("Employee cost cannot be negative.");
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return;
+    }
+    setPending(true);
+    try {
+      await saveEmployee({
+        id: editing?.id ?? newId("employees"),
+        ...values,
+        employeeCode: values.employeeCode.toUpperCase(),
+        monthlyCostMinor,
+        illustrative: editing?.illustrative ?? false,
+        createdAt: editing?.createdAt ?? new Date().toISOString(),
+        createdBy: editing?.createdBy ?? profile.id,
+      }, profile.id);
+      await client.invalidateQueries({ queryKey: ["employees"] });
+      toast.success(editing ? "Employee updated" : "Employee added");
+      setOpen(false);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function openAllocation(employee: Employee, existing?: EmployeeAllocation) {
+    if (employee.employmentStatus === "inactive" && period >= currentPeriod() && !existing) {
+      toast.error("Inactive employees cannot receive a new monthly cost.");
+      return;
+    }
+    setAllocating(employee);
+    setRows(existing?.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) ?? [emptyRow()]);
+  }
+
+  async function saveSplit() {
+    if (!profile || !allocating) return;
+    setPending(true);
+    try {
+      const allocationsForEmployee = rowsToAllocation({
+        amountMinor: allocating.monthlyCostMinor,
+        expenseType: "shared",
+        method: "percentage",
+        rows,
+        revenueWeights: weights,
+      });
+      const existing = allocations.data?.find((item) => item.employeeId === allocating.id);
+      await saveAllocation({
+        id: `${allocating.id}_${period}`,
+        employeeId: allocating.id,
+        financialPeriod: period,
+        currency: allocating.currency,
+        monthlyCostMinor: allocating.monthlyCostMinor,
+        allocations: allocationsForEmployee,
+        illustrative: false,
+        createdAt: existing?.createdAt ?? new Date().toISOString(),
+        createdBy: existing?.createdBy ?? profile.id,
+      }, profile.id);
+      await client.invalidateQueries();
+      toast.success("Allocation saved");
+      setAllocating(null);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function carry() {
+    if (!profile) return;
+    setPending(true);
+    try {
+      const created = await carryForwardAllocations(currency, previous(period), period, profile.id);
+      await client.invalidateQueries();
+      toast.success(created === 0 ? "Nothing new to carry forward" : `Carried ${created} active allocations`);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function importFile(file: File) {
+    const buffer = await file.arrayBuffer();
+    const parsed = file.name.toLowerCase().endsWith(".csv")
+      ? Papa.parse<Record<string, string>>(new TextDecoder().decode(buffer), { header: true, skipEmptyLines: true }).data
+      : XLSX.utils.sheet_to_json<Record<string, string>>(XLSX.read(buffer, { type: "array" }).Sheets[XLSX.read(buffer, { type: "array" }).SheetNames[0]]);
+    setImportRows(parsed.filter((row) => Object.values(row).some(Boolean)));
+  }
+
+  async function commitImport() {
+    if (!profile) return;
+    setPending(true);
+    let saved = 0;
+    try {
+      for (const row of importRows) {
+        const value = (key: string) => String(row[key] ?? row[key.toLowerCase()] ?? "").trim();
+        const status = value("employmentStatus").toLowerCase() === "inactive" ? "inactive" : "active";
+        await saveEmployee({
+          id: newId("employees"),
+          employeeCode: value("employeeCode"),
+          name: value("name"),
+          designation: value("designation"),
+          team: value("team"),
+          employmentStatus: status,
+          joiningDate: value("joiningDate"),
+          monthlyCostMinor: parseMoneyToMinor(value("monthlyCost")),
+          currency: (value("currency") || currency).toUpperCase(),
+          illustrative: false,
+          createdAt: new Date().toISOString(),
+          createdBy: profile.id,
+        }, profile.id);
+        saved += 1;
+      }
+      await client.invalidateQueries({ queryKey: ["employees"] });
+      toast.success(`Imported ${saved} employees`);
+      setImportRows([]);
+    } catch (error) {
+      toast.error(`Imported ${saved} before an error: ${errorMessage(error)}`);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const exportRows = useMemo(() => (employees.data ?? []).map((employee) => ({
+    "Employee ID": employee.employeeCode,
+    Name: employee.name,
+    Designation: employee.designation,
+    Team: employee.team,
+    Status: employee.employmentStatus,
+    "Monthly cost": majorUnits(employee.monthlyCostMinor),
+    Currency: employee.currency,
+  })), [employees.data]);
+
+  if (!profile) return null;
+  if (!allowed) return <EmptyState title="Employee costs are restricted" body="Individual salary and payroll records are available to Admin and HR / Finance. Product workspaces still show allocated employee cost totals." />;
+  if (employees.isLoading) return <LoadingBlock />;
+  if (employees.error) return <ErrorNote message={errorMessage(employees.error)} />;
+  const companySummary = summary.data;
+
+  return (
+    <div className="space-y-4">
+      {companySummary ? (
+        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <Mini label="Total employees" value={String(companySummary.employeeCount)} />
+          <Mini label="Total employee cost" value={formatMoney(companySummary.totalEmployeeCostMinor, currency)} />
+          <Mini label="Allocated" value={formatMoney(companySummary.allocatedEmployeeCostMinor, currency)} />
+          <Mini label="Unallocated" value={formatMoney(companySummary.unallocatedEmployeeCostMinor, currency)} />
+          <Mini label="Completion" value={formatBps(companySummary.allocationCompletionBps)} />
+        </section>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search employees" className={`${controlClass} max-w-xs`} />
+        {writable ? <Button onClick={() => start()}>Add employee</Button> : null}
+        {writable ? <Button variant="secondary" onClick={() => void carry()} disabled={pending}>Carry forward active allocations</Button> : null}
+        <Button variant="secondary" onClick={() => exportCsv(`bayiq-employees-${period}.csv`, exportRows)}>Export Excel-ready CSV</Button>
+      </div>
+      {writable ? (
+        <div className="rounded-2xl border border-[#E6E8EF] bg-white p-4 text-sm">
+          <p className="font-medium">Import employees</p>
+          <p className="mt-1 text-[#667085]">Columns: employeeCode, name, designation, team, employmentStatus, joiningDate, monthlyCost, currency.</p>
+          <input className="mt-3 block text-sm" type="file" accept=".csv,.xlsx" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importFile(file); }} />
+          {importRows.length > 0 ? <Button className="mt-3" disabled={pending} onClick={() => void commitImport()}>Import {importRows.length} rows</Button> : null}
+        </div>
+      ) : null}
+      <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
+        <table className="w-full min-w-[860px] text-sm">
+          <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
+            <tr>{["ID", "Name", "Designation", "Team", "Status", "Monthly cost", period, ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+          </thead>
+          <tbody>
+            {visible.map((employee) => {
+              const allocation = allocations.data?.find((item) => item.employeeId === employee.id);
+              return (
+                <tr key={employee.id} className="border-b border-[#F2F4F7]">
+                  <td className="px-3 py-3">{employee.employeeCode}</td>
+                  <td className="px-3 py-3 font-medium">{employee.name}</td>
+                  <td className="px-3 py-3">{employee.designation}</td>
+                  <td className="px-3 py-3">{employee.team}</td>
+                  <td className="px-3 py-3">{EMPLOYMENT_LABEL[employee.employmentStatus]}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(employee.monthlyCostMinor, employee.currency)}</td>
+                  <td className="px-3 py-3">{allocation ? allocation.allocations.map((slice) => `${products.data?.find((product) => product.id === slice.productId)?.name ?? slice.productId} ${(slice.percentBps / 100).toFixed(0)}%`).join(", ") : "Not allocated"}</td>
+                  <td className="px-3 py-3 text-right">
+                    {writable ? <button type="button" className="mr-3 text-[#344054]" onClick={() => start(employee)}>Edit</button> : null}
+                    {writable ? <button type="button" className="text-[#6D28D9]" onClick={() => openAllocation(employee, allocation)}>Allocate</button> : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <Pagination page={page} pageCount={Math.max(1, Math.ceil(filtered.length / 25))} total={filtered.length} onPage={setPage} />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader title={editing ? "Edit employee" : "Add employee"} description="Monthly cost is the amount available to allocate. Inactive employees are skipped when creating new months." />
+          <form className="grid gap-4 md:grid-cols-2" onSubmit={form.handleSubmit((values) => void submit(values))}>
+            <Field label="Employee ID" error={form.formState.errors.employeeCode?.message}><input className={controlClass} {...form.register("employeeCode")} /></Field>
+            <Field label="Name" error={form.formState.errors.name?.message}><input className={controlClass} {...form.register("name")} /></Field>
+            <Field label="Designation" error={form.formState.errors.designation?.message}><input className={controlClass} {...form.register("designation")} /></Field>
+            <Field label="Team" error={form.formState.errors.team?.message}><input className={controlClass} {...form.register("team")} /></Field>
+            <Field label="Status"><select className={controlClass} {...form.register("employmentStatus")}>{EMPLOYMENT_STATUSES.map((status) => <option key={status} value={status}>{EMPLOYMENT_LABEL[status]}</option>)}</select></Field>
+            <Field label="Joining date" error={form.formState.errors.joiningDate?.message}><input type="date" className={controlClass} {...form.register("joiningDate")} /></Field>
+            <Field label="Monthly cost" error={form.formState.errors.monthlyCost?.message}><input className={controlClass} {...form.register("monthlyCost")} /></Field>
+            <Field label="Currency"><select className={controlClass} {...form.register("currency")}>{CURRENCIES.map((item) => <option key={item}>{item}</option>)}</select></Field>
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
+              <Button disabled={pending} type="submit">{pending ? "Saving…" : "Save employee"}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!allocating} onOpenChange={(next) => { if (!next) setAllocating(null); }}>
+        <DialogContent>
+          <DialogHeader title={`Allocate ${allocating?.name ?? ""}`} description={`${period} · ${allocating ? formatMoney(allocating.monthlyCostMinor, allocating.currency) : ""} · percentages must total 100.`} />
+          {allocating ? <AllocationEditor products={(products.data ?? []).filter((product) => !product.archived)} amountMinor={allocating.monthlyCostMinor} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} /> : null}
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setAllocating(null)}>Cancel</Button>
+            <Button disabled={pending} onClick={() => void saveSplit()}>{pending ? "Saving…" : "Save allocation"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function Mini({ label, value }: { label: string; value: string }) {
+  return <article className="rounded-2xl border border-[#E6E8EF] bg-white p-4"><p className="text-xs text-[#667085]">{label}</p><p className="mt-1 text-lg font-semibold tabular-nums">{value}</p></article>;
+}
+
+function previous(period: string) {
+  const [year, month] = period.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 2, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}

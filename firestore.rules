@@ -1,0 +1,399 @@
+rules_version = '2';
+// Prototype rules for BayIQ. Review before production use.
+//
+// Assumed data model
+// users/{uid}: email, displayName, role, productIds, companyAccess, createdAt, updatedAt
+// products/{id}: name, code, description, status, logoUrl, manager, launchDate, website, archived, illustrative, createdAt, updatedAt, createdBy
+// revenue/{id}: productId, categoryId, amountMinor, currency, transactionDate, financialPeriod, description, referenceNumber, illustrative, createdBy, createdAt, updatedAt, status
+// expenses/{id}: name, categoryId, amountMinor, currency, transactionDate, financialPeriod, vendor, productId, productIds, description, expenseType, allocationMethod, allocations, allocationTotalMinor, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status
+// expense_lines/{id}: expenseId, productId, categoryId, name, amountMinor, totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
+// employees/{id}: employeeCode, name, designation, team, employmentStatus, joiningDate, monthlyCostMinor, currency, illustrative, createdAt, updatedAt, createdBy
+// employee_allocations/{id}: employeeId, financialPeriod, currency, monthlyCostMinor, allocations, allocationTotalMinor, illustrative, createdAt, updatedAt, createdBy
+// infrastructure_costs/{id}: name, infraCategory, amountMinor, currency, transactionDate, financialPeriod, vendor, description, allocationMethod, allocations, allocationTotalMinor, productIds, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status
+// infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor, totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
+// expense_categories/{id} and revenue_categories/{id}: name, slug, sortOrder, active, createdAt
+// financial_summaries/{id}: calculated totals for one currency and month, scope company or product
+// settings/app: companyName, defaultCurrency, financialYearStartMonth, sampleData
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function profilePath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function hasProfile() {
+      return signedIn() && exists(profilePath());
+    }
+    function userData() {
+      return get(profilePath()).data;
+    }
+    function isAdmin() {
+      return hasProfile() && userData().role == "admin";
+    }
+    function isFinance() {
+      return hasProfile() && userData().role == "hr_finance";
+    }
+    function isAdminOrFinance() {
+      return isAdmin() || isFinance();
+    }
+    function companyAccess() {
+      return isAdminOrFinance() || (hasProfile() && userData().companyAccess == true);
+    }
+    function canReadProduct(productId) {
+      return companyAccess() || (hasProfile() && productId is string && productId in userData().productIds);
+    }
+    function text(field, min, max) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= min
+        && request.resource.data[field].size() <= max;
+    }
+    function money(field) {
+      return request.resource.data[field] is int
+        && request.resource.data[field] >= -1000000000000
+        && request.resource.data[field] <= 1000000000000
+        && request.resource.data[field] != 0;
+    }
+    function nonNegativeMoney(field) {
+      return request.resource.data[field] is int
+        && request.resource.data[field] >= 0
+        && request.resource.data[field] <= 1000000000000;
+    }
+    function currencyOk() {
+      return request.resource.data.currency is string && request.resource.data.currency.matches("^[A-Z]{3}$");
+    }
+    function periodOk() {
+      return request.resource.data.financialPeriod is string && request.resource.data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$");
+    }
+    function dateOk(field) {
+      return request.resource.data[field] is string && request.resource.data[field].matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
+    }
+    function stampOk() {
+      return text("createdAt", 20, 40) && text("updatedAt", 20, 40);
+    }
+    function actorOk() {
+      return request.resource.data.createdBy is string && request.resource.data.createdBy.size() > 0 && request.resource.data.createdBy.size() < 129;
+    }
+    function statusOk() {
+      return request.resource.data.status in ["posted", "void"];
+    }
+    function flagOk() {
+      return request.resource.data.illustrative is bool;
+    }
+    function listOk(field) {
+      return request.resource.data[field] is list && request.resource.data[field].size() <= 80;
+    }
+    function optionalUrl(field) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() <= 300
+        && (request.resource.data[field].size() == 0 || request.resource.data[field].matches("^https://.*") || request.resource.data[field].matches("^http://.*"));
+    }
+    function allocationFits() {
+      return request.resource.data.allocationTotalMinor is int
+        && (
+          (request.resource.data.amountMinor > 0
+            && request.resource.data.allocationTotalMinor >= 0
+            && request.resource.data.allocationTotalMinor <= request.resource.data.amountMinor)
+          || (request.resource.data.amountMinor < 0
+            && request.resource.data.allocationTotalMinor <= 0
+            && request.resource.data.allocationTotalMinor >= request.resource.data.amountMinor)
+        );
+    }
+    function unchangedIdentity() {
+      return request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt;
+    }
+    function validUser(data) {
+      return data.email is string && data.email.size() < 160
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 80
+        && data.role in ["admin", "hr_finance", "product_manager", "viewer"]
+        && data.productIds is list && data.productIds.size() <= 50
+        && data.companyAccess is bool
+        && data.createdAt is string && data.updatedAt is string
+        && data.keys().hasOnly(["email", "displayName", "role", "productIds", "companyAccess", "createdAt", "updatedAt"]);
+    }
+    function validProduct() {
+      return text("name", 2, 80)
+        && text("code", 2, 16)
+        && request.resource.data.code.matches("^[A-Z0-9-]+$")
+        && text("description", 0, 400)
+        && request.resource.data.status in ["active", "development", "paused", "discontinued"]
+        && optionalUrl("logoUrl")
+        && text("manager", 0, 80)
+        && request.resource.data.launchDate is string
+        && (request.resource.data.launchDate.size() == 0 || request.resource.data.launchDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+        && optionalUrl("website")
+        && request.resource.data.archived is bool
+        && flagOk()
+        && stampOk()
+        && actorOk()
+        && request.resource.data.keys().hasOnly(["name", "code", "description", "status", "logoUrl", "manager", "launchDate", "website", "archived", "illustrative", "createdAt", "updatedAt", "createdBy"]);
+    }
+    function validRevenue() {
+      return text("productId", 1, 128)
+        && text("categoryId", 1, 80)
+        && money("amountMinor")
+        && currencyOk()
+        && dateOk("transactionDate")
+        && periodOk()
+        && text("description", 0, 500)
+        && text("referenceNumber", 0, 60)
+        && flagOk()
+        && actorOk()
+        && stampOk()
+        && statusOk()
+        && request.resource.data.keys().hasOnly(["productId", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "description", "referenceNumber", "illustrative", "createdBy", "createdAt", "updatedAt", "status"]);
+    }
+    function validExpense() {
+      return text("name", 2, 120)
+        && text("categoryId", 1, 80)
+        && money("amountMinor")
+        && currencyOk()
+        && dateOk("transactionDate")
+        && periodOk()
+        && text("vendor", 0, 120)
+        && (request.resource.data.productId == null || text("productId", 1, 128))
+        && listOk("productIds")
+        && text("description", 0, 500)
+        && request.resource.data.expenseType in ["direct", "shared", "company"]
+        && request.resource.data.allocationMethod in ["direct", "percentage", "equal", "revenue", "manual"]
+        && listOk("allocations")
+        && allocationFits()
+        && listOk("lineIds")
+        && text("notes", 0, 500)
+        && flagOk()
+        && actorOk()
+        && stampOk()
+        && statusOk()
+        && request.resource.data.keys().hasOnly(["name", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "productId", "productIds", "description", "expenseType", "allocationMethod", "allocations", "allocationTotalMinor", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status"]);
+    }
+    function validExpenseLine() {
+      return text("expenseId", 1, 128)
+        && text("productId", 1, 128)
+        && text("categoryId", 1, 80)
+        && text("name", 1, 120)
+        && request.resource.data.amountMinor is int
+        && request.resource.data.totalAmountMinor is int
+        && currencyOk()
+        && dateOk("transactionDate")
+        && periodOk()
+        && text("vendor", 0, 120)
+        && text("description", 0, 500)
+        && flagOk()
+        && statusOk()
+        && request.resource.data.keys().hasOnly(["expenseId", "productId", "categoryId", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status"]);
+    }
+    function validEmployee() {
+      return text("employeeCode", 2, 20)
+        && text("name", 2, 80)
+        && text("designation", 2, 80)
+        && text("team", 2, 80)
+        && request.resource.data.employmentStatus in ["active", "inactive"]
+        && dateOk("joiningDate")
+        && nonNegativeMoney("monthlyCostMinor")
+        && currencyOk()
+        && flagOk()
+        && stampOk()
+        && actorOk()
+        && request.resource.data.keys().hasOnly(["employeeCode", "name", "designation", "team", "employmentStatus", "joiningDate", "monthlyCostMinor", "currency", "illustrative", "createdAt", "updatedAt", "createdBy"]);
+    }
+    function validAllocation() {
+      return text("employeeId", 1, 128)
+        && periodOk()
+        && currencyOk()
+        && nonNegativeMoney("monthlyCostMinor")
+        && listOk("allocations")
+        && request.resource.data.allocationTotalMinor == request.resource.data.monthlyCostMinor
+        && flagOk()
+        && stampOk()
+        && actorOk()
+        && request.resource.data.keys().hasOnly(["employeeId", "financialPeriod", "currency", "monthlyCostMinor", "allocations", "allocationTotalMinor", "illustrative", "createdAt", "updatedAt", "createdBy"]);
+    }
+    function validInfrastructure() {
+      return text("name", 2, 120)
+        && request.resource.data.infraCategory in ["aws", "firebase", "hosting", "monitoring", "email", "other"]
+        && money("amountMinor")
+        && currencyOk()
+        && dateOk("transactionDate")
+        && periodOk()
+        && text("vendor", 0, 120)
+        && text("description", 0, 500)
+        && request.resource.data.allocationMethod in ["direct", "percentage", "equal", "revenue", "manual"]
+        && listOk("allocations")
+        && allocationFits()
+        && listOk("productIds")
+        && listOk("lineIds")
+        && text("notes", 0, 500)
+        && flagOk()
+        && actorOk()
+        && stampOk()
+        && statusOk()
+        && request.resource.data.keys().hasOnly(["name", "infraCategory", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "allocationMethod", "allocations", "allocationTotalMinor", "productIds", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status"]);
+    }
+    function validInfrastructureLine() {
+      return text("infrastructureId", 1, 128)
+        && text("productId", 1, 128)
+        && request.resource.data.infraCategory in ["aws", "firebase", "hosting", "monitoring", "email", "other"]
+        && text("name", 1, 120)
+        && request.resource.data.amountMinor is int
+        && request.resource.data.totalAmountMinor is int
+        && currencyOk()
+        && dateOk("transactionDate")
+        && periodOk()
+        && text("vendor", 0, 120)
+        && text("description", 0, 500)
+        && flagOk()
+        && statusOk()
+        && request.resource.data.keys().hasOnly(["infrastructureId", "productId", "infraCategory", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status"]);
+    }
+    function validCategory() {
+      return text("name", 2, 80)
+        && text("slug", 1, 40)
+        && request.resource.data.sortOrder is int
+        && request.resource.data.sortOrder >= 0
+        && request.resource.data.sortOrder <= 1000
+        && request.resource.data.active is bool
+        && text("createdAt", 20, 40)
+        && request.resource.data.keys().hasOnly(["name", "slug", "sortOrder", "active", "createdAt"]);
+    }
+    function nullableRate(field) {
+      return request.resource.data[field] == null || request.resource.data[field] is int;
+    }
+    function validSummary() {
+      return currencyOk()
+        && periodOk()
+        && request.resource.data.scope in ["company", "product"]
+        && ((request.resource.data.scope == "company" && request.resource.data.productId == null) || (request.resource.data.scope == "product" && text("productId", 1, 128)))
+        && request.resource.data.revenueMinor is int
+        && request.resource.data.expenseMinor is int
+        && request.resource.data.netContributionMinor is int
+        && nullableRate("marginBps")
+        && nullableRate("expenseRatioBps")
+        && nullableRate("allocationCompletionBps")
+        && request.resource.data.products is list
+        && request.resource.data.products.size() <= 200
+        && request.resource.data.reconciliationWarnings is list
+        && request.resource.data.reconciliationWarnings.size() <= 40
+        && request.resource.data.illustrative is bool
+        && text("updatedAt", 20, 40)
+        && request.resource.data.keys().hasOnly(["revenueMinor", "expenseMinor", "employeeCostMinor", "infrastructureCostMinor", "otherExpenseMinor", "unallocatedExpenseMinor", "netContributionMinor", "marginBps", "expenseRatioBps", "activeProductCount", "employeeCount", "activeEmployeeCount", "totalEmployeeCostMinor", "allocatedEmployeeCostMinor", "unallocatedEmployeeCostMinor", "allocationCompletionBps", "infraByCategory", "expenseByCategory", "products", "reconciliationWarnings", "currency", "financialPeriod", "scope", "productId", "illustrative", "updatedAt"]);
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && validUser(request.resource.data)
+        && request.resource.data.role == "viewer"
+        && request.resource.data.companyAccess == false
+        && request.resource.data.productIds.size() == 0
+        && request.resource.data.email == request.auth.token.email;
+      allow update: if isAdmin()
+        && validUser(request.resource.data)
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && validUser(request.resource.data)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.productIds == resource.data.productIds
+        && request.resource.data.companyAccess == resource.data.companyAccess
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+    }
+
+    match /products/{id} {
+      allow read: if hasProfile();
+      allow create: if isAdmin() && validProduct() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdmin() && validProduct() && unchangedIdentity();
+      allow delete: if isAdmin();
+    }
+
+    match /revenue/{id} {
+      allow read: if canReadProduct(resource.data.productId);
+      allow create: if isAdminOrFinance() && validRevenue() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && validRevenue() && unchangedIdentity();
+      allow delete: if isAdmin();
+    }
+
+    match /expenses/{id} {
+      allow read: if companyAccess();
+      allow create: if isAdminOrFinance() && validExpense() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && validExpense() && unchangedIdentity();
+      allow delete: if isAdmin();
+    }
+
+    match /expense_lines/{id} {
+      allow read: if canReadProduct(resource.data.productId);
+      allow create, update: if isAdminOrFinance() && validExpenseLine();
+      allow delete: if isAdmin();
+    }
+
+    match /infrastructure_costs/{id} {
+      allow read: if companyAccess();
+      allow create: if isAdminOrFinance() && validInfrastructure() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && validInfrastructure() && unchangedIdentity();
+      allow delete: if isAdmin();
+    }
+
+    match /infrastructure_lines/{id} {
+      allow read: if canReadProduct(resource.data.productId);
+      allow create, update: if isAdminOrFinance() && validInfrastructureLine();
+      allow delete: if isAdmin();
+    }
+
+    match /employees/{id} {
+      allow read: if isAdminOrFinance();
+      allow create: if isAdminOrFinance() && validEmployee() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && validEmployee() && unchangedIdentity();
+      allow delete: if isAdmin();
+    }
+
+    match /employee_allocations/{id} {
+      allow read: if isAdminOrFinance();
+      allow create: if isAdminOrFinance() && validAllocation() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && validAllocation() && unchangedIdentity();
+      allow delete: if isAdmin();
+    }
+
+    match /financial_summaries/{id} {
+      allow read: if (resource.data.scope == "company" && companyAccess())
+        || (resource.data.scope == "product" && canReadProduct(resource.data.productId));
+      allow create, update: if isAdminOrFinance() && validSummary();
+      allow delete: if isAdmin();
+    }
+
+    match /expense_categories/{id} {
+      allow read: if hasProfile();
+      allow create, update: if isAdmin() && validCategory();
+      allow delete: if isAdmin();
+    }
+
+    match /revenue_categories/{id} {
+      allow read: if hasProfile();
+      allow create, update: if isAdmin() && validCategory();
+      allow delete: if isAdmin();
+    }
+
+    match /settings/{id} {
+      allow read: if hasProfile() && id == "app";
+      allow create, update: if isAdmin() && id == "app"
+        && request.resource.data.companyName is string
+        && request.resource.data.companyName.size() > 0
+        && request.resource.data.companyName.size() < 80
+        && request.resource.data.defaultCurrency is string
+        && request.resource.data.defaultCurrency.matches("^[A-Z]{3}$")
+        && request.resource.data.financialYearStartMonth is int
+        && request.resource.data.financialYearStartMonth >= 1
+        && request.resource.data.financialYearStartMonth <= 12
+        && request.resource.data.sampleData is bool
+        && request.resource.data.keys().hasOnly(["companyName", "defaultCurrency", "financialYearStartMonth", "sampleData"]);
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

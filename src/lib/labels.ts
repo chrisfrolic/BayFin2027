@@ -1,0 +1,54 @@
+import type { AllocationMethod, EmploymentStatus, ExpenseType, InfraCategory, ProductStatus, Role } from "@shared/types";
+
+export const ROLE_LABEL: Record<Role, string> = {
+  admin: "Admin",
+  hr_finance: "HR / Finance",
+  product_manager: "Product Manager",
+  viewer: "Viewer",
+};
+
+export const PRODUCT_STATUS_LABEL: Record<ProductStatus, string> = {
+  active: "Active",
+  development: "Development",
+  paused: "Paused",
+  discontinued: "Discontinued",
+};
+
+export const EXPENSE_TYPE_LABEL: Record<ExpenseType, string> = {
+  direct: "Direct expense",
+  shared: "Shared expense",
+  company: "Company-level expense",
+};
+
+export const ALLOCATION_LABEL: Record<AllocationMethod, string> = {
+  direct: "Direct allocation",
+  percentage: "Percentage",
+  equal: "Equal allocation",
+  revenue: "Revenue-based",
+  manual: "Manual allocation",
+};
+
+export const INFRA_LABEL: Record<InfraCategory, string> = {
+  aws: "AWS",
+  firebase: "Firebase",
+  hosting: "Hosting",
+  monitoring: "Monitoring",
+  email: "Email services",
+  other: "Other infrastructure",
+};
+
+export const EMPLOYMENT_LABEL: Record<EmploymentStatus, string> = {
+  active: "Active",
+  inactive: "Inactive",
+};
+
+export function categoryLabel(categoryId: string, names: Map<string, string>): string {
+  if (categoryId === "employee_costs") return "Employee Costs";
+  if (categoryId === "infrastructure") return "Infrastructure";
+  return names.get(categoryId) ?? categoryId;
+}
+
+export function infraGroup(category: string): "aws" | "firebase" | "hosting" | "other" {
+  if (category === "aws" || category === "firebase" || category === "hosting") return category;
+  return "other";
+}

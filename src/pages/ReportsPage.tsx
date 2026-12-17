@@ -1,0 +1,175 @@
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { formatBps, formatMoney } from "@shared/money";
+import { periodLabel, periodsBetween } from "@shared/periods";
+import { Button } from "@/components/ui/button";
+import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
+import { useAuth } from "@/context/AuthContext";
+import { useFilters } from "@/context/FilterContext";
+import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
+import { categoryLabel } from "@/lib/labels";
+import { canViewSalaries, hasCompanyAccess } from "@/lib/permissions";
+import { controlClass, errorMessage } from "@/lib/utils";
+import { getSummary, listCategories, listEmployees, listExpenses, listInfrastructure, listProducts, listRevenue } from "@/services/api";
+
+const REPORTS = [
+  ["company", "Company financial summary"],
+  ["product", "Product financial summary"],
+  ["revenue", "Monthly revenue"],
+  ["expenses", "Monthly expenses"],
+  ["employees", "Employee cost"],
+  ["infrastructure", "Infrastructure cost"],
+  ["contribution", "Product contribution"],
+  ["categories", "Expense category breakdown"],
+] as const;
+
+export default function ReportsPage() {
+  const { profile } = useAuth();
+  const { currency, period, productId } = useFilters();
+  const [report, setReport] = useState<(typeof REPORTS)[number][0]>("company");
+  const [start, setStart] = useState(period);
+  const [end, setEnd] = useState(period);
+  const [categoryId, setCategoryId] = useState("all");
+  const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
+  const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
+  const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
+  const productName = (id: string) => products.data?.find((item) => item.id === id)?.name ?? id;
+  const company = profile ? hasCompanyAccess(profile) : false;
+  const periods = useMemo(() => (start <= end ? periodsBetween(start, end) : [end]), [start, end]);
+  const data = useQuery({
+    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id],
+    enabled: !!profile,
+    queryFn: async (): Promise<Record<string, string>[]> => {
+      if (!profile) return [];
+      const summaries = await Promise.all(periods.map((item) => getSummary(currency, item, company && productId === "all" ? null : productId === "all" ? null : productId)));
+      if (report === "company" || report === "contribution" || report === "product" || report === "categories") {
+        return summaries.flatMap((summary, index): Record<string, string>[] => {
+          if (!summary) return [];
+          if (report === "categories") {
+            return summary.expenseByCategory
+              .filter((category) => categoryId === "all" || category.categoryId === categoryId)
+              .map((category) => ({ Period: periodLabel(periods[index]), Category: categoryLabel(category.categoryId, names), Amount: majorUnits(category.amountMinor), Currency: currency }));
+          }
+          const figures = summary.products.filter((item) => productId === "all" || item.productId === productId);
+          if (report === "company") {
+            return [{
+              Period: periodLabel(periods[index]),
+              Revenue: majorUnits(summary.revenueMinor),
+              Expenses: majorUnits(summary.expenseMinor),
+              Contribution: majorUnits(summary.netContributionMinor),
+              Margin: formatBps(summary.marginBps),
+              "Expense ratio": formatBps(summary.expenseRatioBps),
+              Currency: currency,
+            }];
+          }
+          return figures.map((figure) => ({
+            Period: periodLabel(periods[index]),
+            Product: productName(figure.productId),
+            Revenue: majorUnits(figure.revenueMinor),
+            Expenses: majorUnits(figure.expenseMinor),
+            Contribution: majorUnits(figure.netContributionMinor),
+            Margin: formatBps(figure.marginBps),
+            "Employee cost": majorUnits(figure.employeeCostMinor),
+            Infrastructure: majorUnits(figure.infrastructureCostMinor),
+            Currency: currency,
+          }));
+        });
+      }
+      if (report === "revenue") {
+        const groups = await Promise.all(periods.map((item) => listRevenue(currency, item, { company: company && productId === "all", productIds: productId === "all" ? profile.productIds : [productId] })));
+        return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId)).map((record) => ({
+          Date: record.transactionDate,
+          Period: record.financialPeriod,
+          Product: productName(record.productId),
+          Category: record.categoryId,
+          Amount: majorUnits(record.amountMinor),
+          Currency: record.currency,
+          Description: record.description,
+        }));
+      }
+      if (report === "expenses" || report === "infrastructure") {
+        const groups = await Promise.all(periods.map((item) => (report === "expenses" ? listExpenses(currency, item) : listInfrastructure(currency, item))));
+        return groups.flat().filter((record) => record.status === "posted" && (productId === "all" || ("productIds" in record && record.productIds.includes(productId))) && (categoryId === "all" || ("categoryId" in record ? record.categoryId === categoryId : record.infraCategory === categoryId))).map((record) => ({
+          Date: record.transactionDate,
+          Period: record.financialPeriod,
+          Name: record.name,
+          Category: "categoryId" in record ? categoryLabel(record.categoryId, names) : record.infraCategory,
+          Amount: majorUnits(record.amountMinor),
+          Currency: record.currency,
+          Products: "productIds" in record ? record.productIds.map(productName).join(", ") : "",
+        }));
+      }
+      if (!canViewSalaries(profile.role)) {
+        return summaries.flatMap((summary, index) => (summary?.products ?? []).map((figure) => ({
+          Period: periodLabel(periods[index]),
+          Product: productName(figure.productId),
+          "Allocated employee cost": majorUnits(figure.employeeCostMinor),
+          Currency: currency,
+        })));
+      }
+      const employees = await listEmployees();
+      return employees.map((employee) => ({
+        "Employee ID": employee.employeeCode,
+        Name: employee.name,
+        Team: employee.team,
+        Status: employee.employmentStatus,
+        "Monthly cost": majorUnits(employee.monthlyCostMinor),
+        Currency: employee.currency,
+      }));
+    },
+  });
+
+  if (!profile) return null;
+  const rows = data.data ?? [];
+  const columns = rows[0] ? Object.keys(rows[0]) : [];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 rounded-2xl border border-[#E6E8EF] bg-white p-4 md:grid-cols-4">
+        <label className="text-sm font-medium">Report
+          <select className={`${controlClass} mt-1`} value={report} onChange={(event) => setReport(event.target.value as (typeof REPORTS)[number][0])}>
+            {REPORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className="text-sm font-medium">From
+          <input type="month" className={`${controlClass} mt-1`} value={start} onChange={(event) => setStart(event.target.value)} />
+        </label>
+        <label className="text-sm font-medium">To
+          <input type="month" className={`${controlClass} mt-1`} value={end} onChange={(event) => setEnd(event.target.value)} />
+        </label>
+        <label className="text-sm font-medium">Category
+          <select className={`${controlClass} mt-1`} value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+            <option value="all">All categories</option>
+            {(categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="flex gap-2">
+        <Button variant="secondary" disabled={rows.length === 0} onClick={() => exportCsv(`bayiq-${report}.csv`, rows)}>Export CSV</Button>
+        <Button variant="secondary" disabled={rows.length === 0} onClick={() => exportExcel(`bayiq-${report}.xlsx`, rows, "Report")}>Export Excel</Button>
+      </div>
+      {report === "employees" && !canViewSalaries(profile.role) ? <p className="text-sm text-[#667085]">Salary amounts are excluded. This report shows allocated employee cost by product.</p> : null}
+      {data.isLoading ? <LoadingBlock label="Building report…" /> : null}
+      {data.error ? <ErrorNote message={errorMessage(data.error)} /> : null}
+      {!data.isLoading && rows.length === 0 ? <EmptyState title="No rows for these filters" body="Change the period, product, or category. Exports use the rows shown here." /> : null}
+      {rows.length > 0 ? (
+        <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
+          <table className="w-full min-w-[720px] text-sm">
+            <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
+              <tr>{columns.map((column) => <th key={column} className="px-3 py-3 font-medium">{column}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, 200).map((row, index) => (
+                <tr key={index} className="border-b border-[#F2F4F7]">
+                  {columns.map((column) => <td key={column} className="px-3 py-2">{String(row[column] ?? "")}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {rows.length > 200 ? <p className="px-3 py-2 text-xs text-[#667085]">Showing 200 of {rows.length} rows. The export includes every filtered row.</p> : null}
+        </div>
+      ) : null}
+      <p className="text-xs text-[#667085]">Amounts are in major currency units. Sample preview value {formatMoney(0, currency)} uses the same currency formatter as the dashboards.</p>
+    </div>
+  );
+}
