@@ -76,7 +76,7 @@ export default function SettingsPage() {
       </div>
       <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
         <h2 className="font-semibold">Access</h2>
-        <p className="mt-1 text-sm text-[#667085]">New sign-ins start as viewers with no products. Grant a role here. Salary records stay with Admin and HR / Finance.</p>
+        <p className="mt-1 text-sm text-[#667085]">New sign-ins start as viewers with no products. Grant a role here. Product Heads manage their assigned products. Company payroll stays with Admin and HR / Finance.</p>
         <div className="mt-4 space-y-4">
           {(users.data ?? []).map((user) => (
             <form key={user.id} className="grid gap-3 border-t border-[#F2F4F7] pt-4 md:grid-cols-[1fr_180px_auto]" onSubmit={(event) => {

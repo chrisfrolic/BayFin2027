@@ -1,7 +1,7 @@
 import { onAuthStateChanged, signOut, type User } from "firebase/auth";
 import { doc, getDoc, onSnapshot, setDoc } from "firebase/firestore";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { UserProfile } from "@shared/types";
+import { normalizeRole, type UserProfile } from "@shared/types";
 import { auth, database } from "@/lib/firebase";
 
 interface AuthState {
@@ -49,7 +49,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             void setDoc(reference, created).catch(() => setLoading(false));
             return;
           }
-          setProfile({ id: snapshot.id, ...(snapshot.data() as Omit<UserProfile, "id">) });
+          const data = snapshot.data() as Omit<UserProfile, "id">;
+          setProfile({ id: snapshot.id, ...data, role: normalizeRole(data.role) });
           setLoading(false);
         },
         () => {

@@ -12,6 +12,7 @@ import {
   type QueryConstraint,
 } from "firebase/firestore";
 import { buildEmployeeCostLines, employeeCostLineBody } from "@shared/employee-costs";
+import { buildRecurringOccurrence, isRecurringSource, normalizeCostType, normalizeRecurrenceStatus, periodsToGenerate, recurringOccurrenceId, seriesFromExpense } from "@shared/recurring-expenses";
 import {
   buildPeriodSummary,
   prepareAllocation,
@@ -24,22 +25,10 @@ import {
   type LedgerInfrastructure,
   type LedgerRevenue,
 } from "@shared/finance";
-import type {
-  AppSettings,
-  Category,
-  Employee,
-  EmployeeAllocation,
-  EmployeeCostLine,
-  ExpenseLine,
-  ExpenseRecord,
-  FinancialSummary,
-  InfrastructureCost,
-  InfrastructureLine,
-  Product,
-  RevenueRecord,
-  UserProfile,
-} from "@shared/types";
-import { database } from "@/lib/firebase";
+import { normalizeRole, type AppSettings, type Category, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
+import { auth, database } from "@/lib/firebase";
+import { currentPeriod, shiftPeriod } from "@shared/periods";
+import { canViewProductEmployeeShares } from "@/lib/permissions";
 import { slugify } from "@/lib/utils";
 
 export interface AccessScope {
@@ -62,6 +51,7 @@ export async function listProducts(): Promise<Product[]> {
 }
 
 export async function saveProduct(input: Omit<Product, "createdAt" | "updatedAt"> & { createdAt?: string }, actor: string): Promise<void> {
+  await requireAdminProfile();
   const products = await listProducts();
   const duplicate = products.find((product) => product.code.toLowerCase() === input.code.toLowerCase() && product.id !== input.id);
   if (duplicate) throw new Error("A product with this code already exists.");
@@ -84,6 +74,7 @@ export async function saveProduct(input: Omit<Product, "createdAt" | "updatedAt"
 }
 
 export async function setProductArchived(product: Product, archived: boolean): Promise<void> {
+  await requireAdminProfile();
   await updateDoc(doc(database(), "products", product.id), { archived, updatedAt: new Date().toISOString() });
 }
 
@@ -121,17 +112,48 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
 
 export async function listUsers(): Promise<UserProfile[]> {
   const items = await readFiltered<UserProfile>("users", []);
-  return items.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return items.map((user) => ({ ...user, role: normalizeRole(user.role) })).sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
 export async function updateUserAccess(user: UserProfile): Promise<void> {
   await updateDoc(doc(database(), "users", user.id), {
     displayName: user.displayName.trim(),
-    role: user.role,
+    role: normalizeRole(user.role),
     productIds: user.productIds,
     companyAccess: user.companyAccess,
     updatedAt: new Date().toISOString(),
   });
+}
+
+async function currentProfile(): Promise<UserProfile | null> {
+  const uid = auth?.currentUser?.uid;
+  if (!uid) return null;
+  const snap = await getDoc(doc(database(), "users", uid));
+  if (!snap.exists()) return null;
+  const data = snap.data() as Omit<UserProfile, "id">;
+  return { id: snap.id, ...data, role: normalizeRole(data.role) };
+}
+
+function permissionDenied(): never {
+  throw new Error("You don't have permission to do that.");
+}
+
+async function requireOperationsProfile(): Promise<UserProfile> {
+  const profile = await currentProfile();
+  if (!profile || (profile.role !== "admin" && profile.role !== "hr_finance")) permissionDenied();
+  return profile;
+}
+
+async function requireAdminProfile(): Promise<UserProfile> {
+  const profile = await currentProfile();
+  if (!profile || profile.role !== "admin") permissionDenied();
+  return profile;
+}
+
+function ownsProducts(profile: UserProfile | null, productIds: string[]): boolean {
+  if (!profile) return false;
+  if (profile.role === "admin" || profile.role === "hr_finance") return true;
+  return profile.role === "product_head" && productIds.length > 0 && productIds.every((productId) => profile.productIds.includes(productId));
 }
 
 async function readMonth<T extends { id: string }>(name: string, currency: string, period: string, extra?: QueryConstraint): Promise<T[]> {
@@ -173,7 +195,74 @@ export async function voidRevenue(record: RevenueRecord): Promise<void> {
   await recomputePeriod(record.currency, record.financialPeriod);
 }
 
+export function importWrittenCount(error: unknown): number {
+  return typeof error === "object" && error !== null && "written" in error && typeof error.written === "number" ? error.written : 0;
+}
+
+function importWriteError(error: unknown, written: number): Error {
+  const wrapped = error instanceof Error ? error : new Error("Import failed.");
+  return Object.assign(wrapped, { written });
+}
+
+export async function importRevenueRecords(records: Omit<RevenueRecord, "updatedAt">[], actor: string): Promise<number> {
+  const now = new Date().toISOString();
+  let written = 0;
+  try {
+    for (let index = 0; index < records.length; index += 400) {
+      const chunk = records.slice(index, index + 400);
+      const batch = writeBatch(database());
+      for (const input of chunk) {
+        batch.set(doc(database(), "revenue", input.id), {
+          productId: input.productId,
+          categoryId: input.categoryId,
+          amountMinor: input.amountMinor,
+          currency: input.currency,
+          transactionDate: input.transactionDate,
+          financialPeriod: input.financialPeriod,
+          description: input.description.trim(),
+          referenceNumber: input.referenceNumber.trim(),
+          illustrative: input.illustrative,
+          createdBy: input.createdBy || actor,
+          createdAt: input.createdAt || now,
+          updatedAt: now,
+          status: input.status,
+        });
+      }
+      await batch.commit();
+      written += chunk.length;
+    }
+    const periods = [...new Set(records.map((record) => `${record.currency}|${record.financialPeriod}`))];
+    for (const key of periods) {
+      const [currency, period] = key.split("|");
+      await recomputePeriod(currency, period);
+    }
+    return written;
+  } catch (error) {
+    throw importWriteError(error, written);
+  }
+}
+
+async function loadOwnedParents<T extends { id: string; productIds?: string[] }>(collectionName: string, ids: string[], profile: UserProfile): Promise<T[]> {
+  const loaded = await Promise.all([...new Set(ids)].map(async (id) => {
+    try {
+      const snap = await getDoc(doc(database(), collectionName, id));
+      if (!snap.exists()) return null;
+      const record = { id: snap.id, ...(snap.data() as Omit<T, "id">) } as T;
+      return ownsProducts(profile, record.productIds ?? []) ? record : null;
+    } catch {
+      return null;
+    }
+  }));
+  return loaded.filter((item) => item != null) as T[];
+}
+
 export async function listExpenses(currency: string, period: string): Promise<ExpenseRecord[]> {
+  await ensureRecurringExpenses(currency, period);
+  const profile = await currentProfile();
+  if (profile?.role === "product_head") {
+    const lines = await listExpenseLines(currency, period, profile.productIds);
+    return loadOwnedParents<ExpenseRecord>("expenses", lines.map((line) => line.expenseId), profile);
+  }
   return readMonth<ExpenseRecord>("expenses", currency, period);
 }
 
@@ -184,10 +273,12 @@ export async function listExpenseLines(currency: string, period: string, product
   return groups.flat();
 }
 
-export async function saveExpense(input: Omit<ExpenseRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds"> & { previousLineIds?: string[] }, actor: string): Promise<void> {
-  const now = new Date().toISOString();
+type ExpenseWrite = Omit<ExpenseRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds"> & { previousLineIds?: string[] };
+
+function expensePayload(input: ExpenseWrite, actor: string, now: string): Omit<ExpenseRecord, "id"> {
   const lineIds = input.allocations.map((slice) => `${input.id}_${slice.productId}`);
-  const payload = {
+  const costType = normalizeCostType(input.costType);
+  const payload: Omit<ExpenseRecord, "id"> = {
     name: input.name.trim(),
     categoryId: input.categoryId,
     amountMinor: input.amountMinor,
@@ -209,14 +300,24 @@ export async function saveExpense(input: Omit<ExpenseRecord, "updatedAt" | "allo
     createdAt: input.createdAt || now,
     updatedAt: now,
     status: input.status,
+    costType,
+    recurringSourceId: input.recurringSourceId ?? "",
+    monthOverride: input.monthOverride === true,
   };
-  const batch = writeBatch(database());
-  batch.set(doc(database(), "expenses", input.id), payload);
-  for (const oldId of input.previousLineIds ?? []) {
-    if (!lineIds.includes(oldId)) batch.update(doc(database(), "expense_lines", oldId), { status: "void" });
+  if (costType === "recurring") {
+    payload.recurrenceStartMonth = input.recurrenceStartMonth || input.financialPeriod;
+    payload.recurrenceEndDate = input.recurrenceEndDate ?? "";
+    payload.recurrenceStatus = normalizeRecurrenceStatus(input.recurrenceStatus, costType) || "active";
+    payload.recurrenceResumeMonth = input.recurrenceResumeMonth ?? "";
   }
-  for (const slice of input.allocations) {
-    const line: Omit<ExpenseLine, "id"> = {
+  if (input.series) payload.series = input.series;
+  return payload;
+}
+
+function expenseLines(input: ExpenseWrite, payload: Omit<ExpenseRecord, "id">): { id: string; data: Omit<ExpenseLine, "id"> }[] {
+  return input.allocations.map((slice) => ({
+    id: `${input.id}_${slice.productId}`,
+    data: {
       expenseId: input.id,
       productId: slice.productId,
       categoryId: input.categoryId,
@@ -230,11 +331,180 @@ export async function saveExpense(input: Omit<ExpenseRecord, "updatedAt" | "allo
       description: payload.description,
       illustrative: input.illustrative,
       status: input.status,
-    };
-    batch.set(doc(database(), "expense_lines", `${input.id}_${slice.productId}`), line);
+      costType: payload.costType,
+    },
+  }));
+}
+
+async function writeExpenseAudit(expenseId: string, action: string, actor: string, scope: string, financialPeriod: string, productIds: string[]): Promise<void> {
+  if (productIds.length === 0) return;
+  await setDoc(doc(collection(database(), "expense_audit")), {
+    expenseId,
+    action,
+    actor,
+    at: new Date().toISOString(),
+    scope,
+    financialPeriod,
+    productIds,
+  });
+}
+
+export async function saveExpense(input: ExpenseWrite & { applyScope?: "month" | "future" | "copy" }, actor: string): Promise<void> {
+  const now = new Date().toISOString();
+  const applyScope = input.applyScope ?? "month";
+  const costType = normalizeCostType(input.costType);
+  const monthOverride = costType === "recurring" && applyScope === "month";
+  const draft: ExpenseWrite = { ...input, monthOverride: monthOverride || input.monthOverride === true };
+  if (costType === "recurring" && (!draft.recurringSourceId || draft.recurringSourceId === draft.id) && applyScope === "future") {
+    draft.series = seriesFromExpense({ ...draft, id: draft.id, allocationTotalMinor: 0, productIds: [], lineIds: [], updatedAt: now } as ExpenseRecord);
   }
+  if (costType === "recurring" && applyScope === "month") {
+    const existing = await getDoc(doc(database(), "expenses", input.id));
+    if (existing.exists()) {
+      const current = existing.data() as Omit<ExpenseRecord, "id">;
+      if (!current.recurringSourceId || current.recurringSourceId === input.id) {
+        draft.recurrenceStatus = normalizeRecurrenceStatus(current.recurrenceStatus, "recurring") || "active";
+      }
+    }
+  }
+  const sourceId = (costType === "recurring" ? (draft.recurringSourceId || draft.id) : "") || "";
+  let previousStatus = "";
+  let previousResumeMonth = draft.recurrenceResumeMonth ?? "";
+  if (sourceId) {
+    const sourceSnap = await getDoc(doc(database(), "expenses", sourceId));
+    previousStatus = sourceSnap.exists() ? String(sourceSnap.data()?.recurrenceStatus ?? "") : "";
+    previousResumeMonth = sourceSnap.exists() ? String(sourceSnap.data()?.recurrenceResumeMonth ?? previousResumeMonth) : previousResumeMonth;
+  }
+  draft.recurrenceResumeMonth = previousResumeMonth;
+  if (costType === "recurring" && applyScope === "future" && payloadStatusActive(draft.recurrenceStatus) && (previousStatus === "stopped" || previousStatus === "paused")) {
+    draft.recurrenceResumeMonth = draft.financialPeriod;
+    draft.monthOverride = false;
+  }
+  const payload = expensePayload(draft, actor, now);
+  const lines = expenseLines(draft, payload);
+  const batch = writeBatch(database());
+  batch.set(doc(database(), "expenses", input.id), payload);
+  for (const oldId of input.previousLineIds ?? []) {
+    if (!lines.some((line) => line.id === oldId)) batch.update(doc(database(), "expense_lines", oldId), { status: "void" });
+  }
+  for (const line of lines) batch.set(doc(database(), "expense_lines", line.id), line.data);
   await batch.commit();
+  await writeExpenseAudit(input.id, input.createdAt ? "update" : "create", actor, applyScope, payload.financialPeriod, payload.productIds);
+  if (costType === "recurring" && applyScope === "future" && sourceId) {
+    await applyRecurringFuture(sourceId, payload, actor, now);
+    if (payload.recurrenceStatus === "active") {
+      if (previousStatus === "stopped" || previousStatus === "paused") {
+        await writeExpenseAudit(sourceId, "reactivated", actor, "future", payload.financialPeriod, payload.productIds);
+      }
+      await ensureRecurringExpenses(payload.currency, payload.financialPeriod);
+    }
+  }
   await recomputePeriod(input.currency, input.financialPeriod);
+}
+
+function payloadStatusActive(status: ExpenseRecord["recurrenceStatus"]): boolean {
+  return normalizeRecurrenceStatus(status, "recurring") === "active";
+}
+
+async function applyRecurringFuture(sourceId: string, current: Omit<ExpenseRecord, "id">, actor: string, now: string): Promise<void> {
+  const sourceSnap = await getDoc(doc(database(), "expenses", sourceId));
+  if (!sourceSnap.exists()) return;
+  const source = { id: sourceSnap.id, ...(sourceSnap.data() as Omit<ExpenseRecord, "id">) };
+  const template = seriesFromExpense({ ...source, ...current, id: sourceId, series: current.series ?? seriesFromExpense(source) });
+  const sourceUpdate: Record<string, unknown> = {
+    series: template,
+    recurrenceEndDate: current.recurrenceEndDate ?? "",
+    recurrenceStatus: current.recurrenceStatus || "active",
+    recurrenceResumeMonth: current.recurrenceResumeMonth ?? source.recurrenceResumeMonth ?? "",
+    recurrenceStartMonth: current.recurrenceStartMonth || source.recurrenceStartMonth || source.financialPeriod,
+    monthOverride: false,
+    updatedAt: now,
+  };
+  if (source.financialPeriod >= current.financialPeriod) {
+    sourceUpdate.name = current.name;
+    sourceUpdate.categoryId = current.categoryId;
+    sourceUpdate.amountMinor = current.amountMinor;
+    sourceUpdate.currency = current.currency;
+    sourceUpdate.vendor = current.vendor;
+    sourceUpdate.description = current.description;
+    sourceUpdate.notes = current.notes;
+    sourceUpdate.expenseType = current.expenseType;
+    sourceUpdate.allocationMethod = current.allocationMethod;
+    sourceUpdate.allocations = current.allocations;
+    sourceUpdate.productId = current.productId;
+    sourceUpdate.productIds = current.productIds;
+    sourceUpdate.allocationTotalMinor = current.allocationTotalMinor;
+    sourceUpdate.lineIds = current.lineIds;
+    sourceUpdate.transactionDate = current.transactionDate;
+  }
+  await updateDoc(doc(database(), "expenses", sourceId), sourceUpdate);
+  const later = await getDocs(query(collection(database(), "expenses"), where("recurringSourceId", "==", sourceId)));
+  for (const item of later.docs) {
+    const occurrence = item.data() as Omit<ExpenseRecord, "id">;
+    if (occurrence.financialPeriod < current.financialPeriod || occurrence.monthOverride === true) continue;
+    const next = buildRecurringOccurrence({ ...source, ...current, id: sourceId, series: template, status: "posted", costType: "recurring", recurrenceStatus: current.recurrenceStatus || "active" }, occurrence.financialPeriod, occurrence.createdBy || actor, now);
+    next.createdAt = occurrence.createdAt;
+    next.createdBy = occurrence.createdBy;
+    await saveExpense({ ...next, previousLineIds: occurrence.lineIds, applyScope: "copy" }, actor);
+  }
+}
+
+async function recurringSources(currency: string, period: string, profile: UserProfile): Promise<ExpenseRecord[]> {
+  if (profile.role === "admin" || profile.role === "hr_finance") {
+    const snap = await getDocs(query(collection(database(), "expenses"), where("currency", "==", currency), where("costType", "==", "recurring")));
+    return snap.docs.map((item) => ({ id: item.id, ...(item.data() as Omit<ExpenseRecord, "id">) }));
+  }
+  const ids = new Set<string>();
+  const periods = [period, ...Array.from({ length: 12 }, (_, index) => shiftPeriod(period, -(index + 1)))];
+  const groups = await Promise.all(periods.map((item) => listExpenseLines(currency, item, profile.productIds).catch(() => [])));
+  for (const line of groups.flat()) ids.add(line.expenseId);
+  const loaded = await Promise.all([...ids].map(async (id) => {
+    const snap = await getDoc(doc(database(), "expenses", id)).catch(() => null);
+    if (!snap?.exists()) return null;
+    const record = { id: snap.id, ...(snap.data() as Omit<ExpenseRecord, "id">) };
+    if (!record.recurringSourceId || record.recurringSourceId === record.id) return record;
+    const source = await getDoc(doc(database(), "expenses", record.recurringSourceId)).catch(() => null);
+    return source?.exists() ? ({ id: source.id, ...(source.data() as Omit<ExpenseRecord, "id">) }) : null;
+  }));
+  return loaded.filter((item): item is ExpenseRecord => item != null);
+}
+
+export async function ensureRecurringExpenses(currency: string, period: string): Promise<number> {
+  const profile = await currentProfile();
+  if (!profile || (profile.role !== "admin" && profile.role !== "hr_finance" && profile.role !== "product_head")) return 0;
+  const through = period > currentPeriod() ? period : currentPeriod();
+  const sources = await recurringSources(currency, through, profile).catch(() => []);
+  const now = new Date().toISOString();
+  let created = 0;
+  const seen = new Set<string>();
+  for (const source of sources) {
+    if (!isRecurringSource(source) || seen.has(source.id)) continue;
+    if (profile.role === "product_head" && !source.productIds.every((productId) => profile.productIds.includes(productId))) continue;
+    seen.add(source.id);
+    for (const target of periodsToGenerate(source, through)) {
+      const id = recurringOccurrenceId(source.id, target);
+      const existing = await getDoc(doc(database(), "expenses", id));
+      if (existing.exists()) continue;
+      const next = buildRecurringOccurrence(source, target, profile.id, now);
+      await saveExpense({ ...next, applyScope: "copy" }, profile.id);
+      created += 1;
+    }
+  }
+  return created;
+}
+
+export async function setRecurrenceStatus(record: ExpenseRecord, status: "active" | "paused" | "stopped", actor: string): Promise<void> {
+  const sourceId = record.recurringSourceId || record.id;
+  const now = new Date().toISOString();
+  const sourceSnap = await getDoc(doc(database(), "expenses", sourceId));
+  const previousStatus = sourceSnap.exists() ? String(sourceSnap.data()?.recurrenceStatus ?? "") : "";
+  const update: Record<string, unknown> = { recurrenceStatus: status, updatedAt: now };
+  if (status === "active" && (previousStatus === "stopped" || previousStatus === "paused")) {
+    update.recurrenceResumeMonth = record.financialPeriod;
+  }
+  await updateDoc(doc(database(), "expenses", sourceId), update);
+  await writeExpenseAudit(sourceId, status === "active" && (previousStatus === "stopped" || previousStatus === "paused") ? "reactivated" : status, actor, "series", record.financialPeriod, record.productIds);
+  if (status === "active") await ensureRecurringExpenses(record.currency, record.financialPeriod);
 }
 
 export async function voidExpense(record: ExpenseRecord): Promise<void> {
@@ -246,11 +516,98 @@ export async function voidExpense(record: ExpenseRecord): Promise<void> {
   await recomputePeriod(record.currency, record.financialPeriod);
 }
 
+export async function importExpenseRecords(records: Omit<ExpenseRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds">[], actor: string): Promise<number> {
+  const now = new Date().toISOString();
+  let written = 0;
+  let pendingRecords = 0;
+  let batch = writeBatch(database());
+  let writes = 0;
+  const flush = async () => {
+    if (writes === 0) return;
+    await batch.commit();
+    written += pendingRecords;
+    pendingRecords = 0;
+    batch = writeBatch(database());
+    writes = 0;
+  };
+  try {
+    for (const input of records) {
+      const lineIds = input.allocations.map((slice) => `${input.id}_${slice.productId}`);
+      const payload = {
+        name: input.name.trim(),
+        categoryId: input.categoryId,
+        amountMinor: input.amountMinor,
+        currency: input.currency,
+        transactionDate: input.transactionDate,
+        financialPeriod: input.financialPeriod,
+        vendor: input.vendor.trim(),
+        productId: input.expenseType === "direct" ? input.allocations[0]?.productId ?? null : null,
+        productIds: input.allocations.map((slice) => slice.productId),
+        description: input.description.trim(),
+        expenseType: input.expenseType,
+        allocationMethod: input.allocationMethod,
+        allocations: input.allocations,
+        allocationTotalMinor: input.allocations.reduce((sum, slice) => sum + slice.amountMinor, 0),
+        lineIds,
+        notes: input.notes.trim(),
+        illustrative: input.illustrative,
+        createdBy: input.createdBy || actor,
+        createdAt: input.createdAt || now,
+        updatedAt: now,
+        status: input.status,
+        costType: normalizeCostType(input.costType),
+        recurringSourceId: input.recurringSourceId ?? "",
+        monthOverride: false,
+        ...(normalizeCostType(input.costType) === "recurring" ? {
+          recurrenceStartMonth: input.recurrenceStartMonth || input.financialPeriod,
+          recurrenceEndDate: input.recurrenceEndDate ?? "",
+          recurrenceStatus: "active" as const,
+          series: seriesFromExpense({ ...input, id: input.id, allocationTotalMinor: 0, productIds: [], lineIds: [], updatedAt: now } as ExpenseRecord),
+        } : {}),
+      };
+      if (writes + 1 + input.allocations.length > 400) await flush();
+      batch.set(doc(database(), "expenses", input.id), payload);
+      writes += 1;
+      pendingRecords += 1;
+      for (const slice of input.allocations) {
+        batch.set(doc(database(), "expense_lines", `${input.id}_${slice.productId}`), {
+          expenseId: input.id,
+          productId: slice.productId,
+          categoryId: input.categoryId,
+          name: payload.name,
+          amountMinor: slice.amountMinor,
+          totalAmountMinor: input.amountMinor,
+          currency: input.currency,
+          transactionDate: input.transactionDate,
+          financialPeriod: input.financialPeriod,
+          vendor: payload.vendor,
+          description: payload.description,
+          illustrative: input.illustrative,
+          status: input.status,
+          costType: payload.costType,
+        });
+        writes += 1;
+      }
+    }
+    await flush();
+    const periods = [...new Set(records.map((record) => `${record.currency}|${record.financialPeriod}`))];
+    for (const key of periods) {
+      const [currency, period] = key.split("|");
+      await recomputePeriod(currency, period);
+    }
+    return written;
+  } catch (error) {
+    throw importWriteError(error, written);
+  }
+}
+
 export async function listInfrastructure(currency: string, period: string): Promise<InfrastructureCost[]> {
+  await requireOperationsProfile();
   return readMonth<InfrastructureCost>("infrastructure_costs", currency, period);
 }
 
 export async function listInfrastructureLines(currency: string, period: string, productIds: string[]): Promise<InfrastructureLine[]> {
+  await requireOperationsProfile();
   const groups = await Promise.all(
     productIds.map((productId) => readMonth<InfrastructureLine>("infrastructure_lines", currency, period, where("productId", "==", productId))),
   );
@@ -261,6 +618,7 @@ export async function saveInfrastructure(
   input: Omit<InfrastructureCost, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds"> & { previousLineIds?: string[] },
   actor: string,
 ): Promise<void> {
+  await requireOperationsProfile();
   const now = new Date().toISOString();
   const lineIds = input.allocations.map((slice) => `${input.id}_${slice.productId}`);
   const payload = {
@@ -312,6 +670,7 @@ export async function saveInfrastructure(
 }
 
 export async function voidInfrastructure(record: InfrastructureCost): Promise<void> {
+  await requireOperationsProfile();
   const batch = writeBatch(database());
   batch.update(doc(database(), "infrastructure_costs", record.id), { status: "void", updatedAt: new Date().toISOString() });
   for (const lineId of record.lineIds) batch.update(doc(database(), "infrastructure_lines", lineId), { status: "void" });
@@ -320,18 +679,23 @@ export async function voidInfrastructure(record: InfrastructureCost): Promise<vo
 }
 
 export async function listEmployees(): Promise<Employee[]> {
+  await requireOperationsProfile();
   const items = await readFiltered<Employee>("employees", []);
   return items.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: string): Promise<void> {
+  await requireOperationsProfile();
   const now = new Date().toISOString();
   const employees = await listEmployees();
   const employeeCode = input.employeeCode.trim();
+  if (employeeCode.length > 20) throw new Error("Employee ID must be 20 characters or fewer.");
   const duplicate = employeeCode
     ? employees.find((employee) => employee.employeeCode.toLowerCase() === employeeCode.toLowerCase() && employee.id !== input.id)
     : undefined;
   if (duplicate) throw new Error("An employee with this ID already exists.");
+  const joiningDate = input.joiningDate.trim();
+  if (joiningDate && !/^\d{4}-\d{2}-\d{2}$/.test(joiningDate)) throw new Error("Choose a joining date.");
   const saved: Employee = {
     id: input.id,
     employeeCode: input.employeeCode.trim().toUpperCase(),
@@ -339,7 +703,7 @@ export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: st
     designation: input.designation.trim(),
     team: input.team.trim(),
     employmentStatus: input.employmentStatus,
-    joiningDate: input.joiningDate,
+    joiningDate,
     monthlyCostMinor: input.monthlyCostMinor,
     currency: input.currency,
     illustrative: input.illustrative,
@@ -356,6 +720,7 @@ export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: st
     joiningDate: saved.joiningDate,
     monthlyCostMinor: saved.monthlyCostMinor,
     currency: saved.currency,
+    productIds: input.productIds ?? [],
     illustrative: saved.illustrative,
     createdAt: saved.createdAt,
     updatedAt: saved.updatedAt,
@@ -365,15 +730,31 @@ export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: st
 }
 
 export async function listAllocations(currency: string, period: string): Promise<EmployeeAllocation[]> {
-  return readMonth<EmployeeAllocation>("employee_allocations", currency, period);
+  const profile = await requireOperationsProfile();
+  const items = await readMonth<EmployeeAllocation>("employee_allocations", currency, period);
+  if (profile?.role === "admin" || profile?.role === "hr_finance") {
+    for (const allocation of items) {
+      const productIds = [...new Set(allocation.allocations.map((slice) => slice.productId))];
+      if (!allocation.productIds || allocation.productIds.join("|") !== productIds.join("|")) {
+        await updateDoc(doc(database(), "employee_allocations", allocation.id), { productIds }).catch(() => undefined);
+      }
+      if (productIds.length > 0) {
+        await updateDoc(doc(database(), "employees", allocation.employeeId), { productIds, updatedAt: new Date().toISOString() }).catch(() => undefined);
+      }
+    }
+  }
+  return items;
 }
 
 export async function listEmployeeCostLines(currency: string, period: string, productIds: string[]): Promise<EmployeeCostLine[]> {
+  const profile = await currentProfile();
+  if (!profile) permissionDenied();
   if (productIds.length === 0) return [];
+  if (productIds.some((productId) => !canViewProductEmployeeShares(profile, productId))) permissionDenied();
   const groups = await Promise.all(
     productIds.map((productId) => readMonth<EmployeeCostLine>("employee_cost_lines", currency, period, where("productId", "==", productId))),
   );
-  return groups.flat().filter((line) => line.status === "posted");
+  return groups.flat().filter((line) => line.status === "posted" && productIds.includes(line.productId));
 }
 
 async function refreshEmployeeShareProfiles(employee: Employee): Promise<void> {
@@ -429,6 +810,7 @@ async function syncEmployeeCostLines(currency: string, period: string, allocatio
 }
 
 export async function saveAllocation(input: Omit<EmployeeAllocation, "updatedAt" | "allocationTotalMinor">, actor: string, recompute = true): Promise<void> {
+  await requireOperationsProfile();
   const now = new Date().toISOString();
   await setDoc(doc(database(), "employee_allocations", input.id), {
     employeeId: input.employeeId,
@@ -437,15 +819,21 @@ export async function saveAllocation(input: Omit<EmployeeAllocation, "updatedAt"
     monthlyCostMinor: input.monthlyCostMinor,
     allocations: input.allocations,
     allocationTotalMinor: input.allocations.reduce((sum, slice) => sum + slice.amountMinor, 0),
+    productIds: [...new Set(input.allocations.map((slice) => slice.productId))],
     illustrative: input.illustrative,
     createdAt: input.createdAt || now,
     updatedAt: now,
     createdBy: input.createdBy || actor,
   });
+  await updateDoc(doc(database(), "employees", input.employeeId), {
+    productIds: [...new Set(input.allocations.map((slice) => slice.productId))],
+    updatedAt: now,
+  }).catch(() => undefined);
   if (recompute) await recomputePeriod(input.currency, input.financialPeriod);
 }
 
 export async function carryForwardAllocations(currency: string, from: string, to: string, actor: string): Promise<number> {
+  await requireOperationsProfile();
   const [employees, previous, existing] = await Promise.all([listEmployees(), listAllocations(currency, from), listAllocations(currency, to)]);
   const covered = new Set(existing.map((allocation) => allocation.employeeId));
   let created = 0;
@@ -485,6 +873,40 @@ export async function getSummary(currency: string, period: string, productId: st
 }
 
 export async function recomputePeriod(currency: string, period: string): Promise<FinancialSummary> {
+  const profile = await currentProfile();
+  if (profile && profile.role !== "admin" && profile.role !== "hr_finance") {
+    const existing = await getSummary(currency, period, profile.productIds[0] ?? null);
+    if (existing) return existing;
+    return {
+      id: summaryDocId(currency, period, profile.productIds[0] ?? null),
+      revenueMinor: 0,
+      expenseMinor: 0,
+      employeeCostMinor: 0,
+      infrastructureCostMinor: 0,
+      otherExpenseMinor: 0,
+      unallocatedExpenseMinor: 0,
+      netContributionMinor: 0,
+      marginBps: null,
+      expenseRatioBps: null,
+      activeProductCount: 0,
+      employeeCount: 0,
+      activeEmployeeCount: 0,
+      totalEmployeeCostMinor: 0,
+      allocatedEmployeeCostMinor: 0,
+      unallocatedEmployeeCostMinor: 0,
+      allocationCompletionBps: null,
+      infraByCategory: [],
+      expenseByCategory: [],
+      products: [],
+      reconciliationWarnings: [],
+      currency,
+      financialPeriod: period,
+      scope: "product",
+      productId: profile.productIds[0] ?? null,
+      illustrative: false,
+      updatedAt: new Date().toISOString(),
+    };
+  }
   const [products, revenues, expenses, infrastructure, employeeAllocations, employees] = await Promise.all([
     listProducts(),
     readMonth<RevenueRecord>("revenue", currency, period),

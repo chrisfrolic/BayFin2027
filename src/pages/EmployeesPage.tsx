@@ -1,13 +1,15 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Papa from "papaparse";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { z } from "zod";
 import { formatBps, formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
 import { currentPeriod } from "@shared/periods";
+import { allocationSliceForProduct, employeeAllocatedToProduct } from "@shared/employee-costs";
+import { findExistingImportMatch, parseEmployeeImportRows } from "@shared/employee-import";
 import { CURRENCIES, EMPLOYMENT_STATUSES, type Employee, type EmployeeAllocation, type UserProfile } from "@shared/types";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
@@ -17,7 +19,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { EMPLOYMENT_LABEL } from "@/lib/labels";
-import { canViewSalaries, canWriteFinancials, employeeShareProductIds } from "@/lib/permissions";
+import { canManageAssignedEmployees, canViewSalaries, canWriteAssignedFinancials, employeeShareProductIds, isProductHead, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { carryForwardAllocations, getSummary, listAllocations, listEmployeeCostLines, listEmployees, listProducts, newId, saveAllocation, saveEmployee } from "@/services/api";
 
@@ -27,7 +29,7 @@ const schema = z.object({
   designation: z.string().trim().max(80),
   team: z.string().trim().min(2, "Select a product.").max(80),
   employmentStatus: z.enum(EMPLOYMENT_STATUSES),
-  joiningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a joining date."),
+  joiningDate: z.string().trim().refine((value) => value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value), "Choose a joining date."),
   monthlyCost: z.string().min(1, "Enter the monthly cost."),
   currency: z.string().length(3),
 });
@@ -36,8 +38,10 @@ export default function EmployeesPage() {
   const { profile } = useAuth();
   const { currency, period, productId } = useFilters();
   const client = useQueryClient();
-  const allowed = profile ? canViewSalaries(profile.role) : false;
-  const writable = profile ? canWriteFinancials(profile.role) : false;
+  const allowed = profile ? canManageAssignedEmployees(profile) : false;
+  const writable = profile ? canWriteAssignedFinancials(profile) : false;
+  const companyRegister = profile ? canViewSalaries(profile.role) : false;
+  const productHead = profile ? isProductHead(profile.role) : false;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState(false);
@@ -49,12 +53,23 @@ export default function EmployeesPage() {
   const employees = useQuery({ queryKey: ["employees"], queryFn: listEmployees, enabled: allowed });
   const allocations = useQuery({ queryKey: ["allocations", currency, period], queryFn: () => listAllocations(currency, period), enabled: allowed });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts, enabled: allowed });
-  const summary = useQuery({ queryKey: ["summary", currency, period, "company"], queryFn: () => getSummary(currency, period, null), enabled: allowed });
+  const register = profile ? salaryRegisterVisible(profile, productId) : false;
+  const summary = useQuery({ queryKey: ["summary", currency, period, register ? "company" : productId], queryFn: () => getSummary(currency, period, register ? null : productId), enabled: companyRegister });
   const form = useForm({ resolver: zodResolver(schema) });
-  const filtered = (employees.data ?? []).filter((employee) => `${employee.name} ${employee.employeeCode} ${employee.team}`.toLowerCase().includes(search.toLowerCase()));
+  const allocationFor = (employeeId: string) => allocations.data?.find((item) => item.employeeId === employeeId);
+  const filtered = (employees.data ?? []).filter((employee) => {
+    const matchesSearch = `${employee.name} ${employee.employeeCode} ${employee.team} ${employee.designation}`.toLowerCase().includes(search.toLowerCase());
+    if (!matchesSearch) return false;
+    if (register) return true;
+    return employeeAllocatedToProduct(allocationFor(employee.id), productId);
+  });
   const visible = filtered.slice(page * 25, page * 25 + 25);
   const weights = (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }));
-  const productChoices = (products.data ?? []).filter((product) => !product.archived).sort((a, b) => a.name.localeCompare(b.name));
+  const productChoices = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id))).sort((a, b) => a.name.localeCompare(b.name));
+  const selectedProductName = products.data?.find((product) => product.id === productId)?.name ?? "this product";
+  const productAllocated = (employees.data ?? []).filter((employee) => employeeAllocatedToProduct(allocationFor(employee.id), productId));
+  const allocatedCostMinor = productAllocated.reduce((sum, employee) => sum + (allocationSliceForProduct(allocationFor(employee.id), productId)?.amountMinor ?? 0), 0);
+  useEffect(() => { setPage(0); }, [productId, period, currency, search]);
 
   function start(employee?: Employee) {
     setEditing(employee ?? null);
@@ -84,11 +99,13 @@ export default function EmployeesPage() {
     }
     setPending(true);
     try {
+      const teamProduct = productChoices.find((product) => product.name === values.team);
       await saveEmployee({
         id: editing?.id ?? newId("employees"),
         ...values,
         employeeCode: values.employeeCode.toUpperCase(),
         monthlyCostMinor,
+        productIds: editing?.productIds?.length ? editing.productIds : teamProduct ? [teamProduct.id] : profile.productIds.slice(0, 1),
         illustrative: editing?.illustrative ?? false,
         createdAt: editing?.createdAt ?? new Date().toISOString(),
         createdBy: editing?.createdBy ?? profile.id,
@@ -123,6 +140,9 @@ export default function EmployeesPage() {
         rows,
         revenueWeights: weights,
       });
+      if (productHead && allocationsForEmployee.some((slice) => !profile.productIds.includes(slice.productId))) {
+        throw new Error("Allocate this employee only to your assigned products.");
+      }
       const existing = allocations.data?.find((item) => item.employeeId === allocating.id);
       await saveAllocation({
         id: `${allocating.id}_${period}`,
@@ -163,7 +183,7 @@ export default function EmployeesPage() {
     const buffer = await file.arrayBuffer();
     const parsed = file.name.toLowerCase().endsWith(".csv")
       ? Papa.parse<Record<string, string>>(new TextDecoder().decode(buffer), { header: true, skipEmptyLines: true }).data
-      : XLSX.utils.sheet_to_json<Record<string, string>>(XLSX.read(buffer, { type: "array" }).Sheets[XLSX.read(buffer, { type: "array" }).SheetNames[0]]);
+      : XLSX.utils.sheet_to_json<Record<string, string>>(XLSX.read(buffer, { type: "array", cellDates: true }).Sheets[XLSX.read(buffer, { type: "array", cellDates: true }).SheetNames[0]], { raw: false, defval: "" });
     setImportRows(parsed.filter((row) => Object.values(row).some(Boolean)));
   }
 
@@ -172,54 +192,101 @@ export default function EmployeesPage() {
     setPending(true);
     let saved = 0;
     try {
-      for (const row of importRows) {
-        const value = (key: string) => String(row[key] ?? row[key.toLowerCase()] ?? "").trim();
-        const status = value("employmentStatus").toLowerCase() === "inactive" ? "inactive" : "active";
+      const existing = [...(employees.data ?? await listEmployees())];
+      const catalog = products.data ?? await listProducts();
+      const parsed = parseEmployeeImportRows(importRows, catalog, currency);
+      if (parsed.errors.length > 0) {
+        toast.error(parsed.errors.slice(0, 4).join(" "));
+        return;
+      }
+      let skipped = 0;
+      for (const row of parsed.employees) {
+        const match = findExistingImportMatch(row, existing);
+        if (match) {
+          skipped += 1;
+          continue;
+        }
+        if (productHead && (row.allocations.length === 0 || row.allocations.some((slice) => !profile.productIds.includes(slice.productId)))) {
+          throw new Error("Allocate imported employees only to your assigned products.");
+        }
+        const id = newId("employees");
         await saveEmployee({
-          id: newId("employees"),
-          employeeCode: value("employeeCode"),
-          name: value("name"),
-          designation: value("designation"),
-          team: value("team"),
-          employmentStatus: status,
-          joiningDate: value("joiningDate"),
-          monthlyCostMinor: parseMoneyToMinor(value("monthlyCost")),
-          currency: (value("currency") || currency).toUpperCase(),
+          id,
+          employeeCode: row.employeeCode,
+          name: row.name,
+          designation: row.designation,
+          team: row.team,
+          employmentStatus: row.employmentStatus,
+          joiningDate: row.joiningDate,
+          monthlyCostMinor: row.monthlyCostMinor,
+          currency: row.currency,
+          productIds: [...new Set(row.allocations.map((slice) => slice.productId))],
           illustrative: false,
           createdAt: new Date().toISOString(),
           createdBy: profile.id,
         }, profile.id);
+        if (row.allocations.length > 0) {
+          await saveAllocation({
+            id: `${id}_${period}`,
+            employeeId: id,
+            financialPeriod: period,
+            currency: row.currency,
+            monthlyCostMinor: row.monthlyCostMinor,
+            allocations: row.allocations,
+            illustrative: false,
+            createdAt: new Date().toISOString(),
+            createdBy: profile.id,
+          }, profile.id);
+        }
+        existing.push({ id, employeeCode: row.employeeCode, name: row.name, team: row.team, designation: row.designation, employmentStatus: row.employmentStatus, joiningDate: row.joiningDate, monthlyCostMinor: row.monthlyCostMinor, currency: row.currency, illustrative: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: profile.id });
         saved += 1;
       }
-      await client.invalidateQueries({ queryKey: ["employees"] });
-      toast.success(`Imported ${saved} employees`);
+      await client.invalidateQueries();
+      toast.success(skipped > 0 ? `Imported ${saved} employees. Skipped ${skipped} already on the register.` : `Imported ${saved} employees`);
       setImportRows([]);
     } catch (error) {
-      toast.error(`Imported ${saved} before an error: ${errorMessage(error)}`);
+      toast.error(saved > 0 ? `Imported ${saved} before an error: ${errorMessage(error)}` : errorMessage(error));
     } finally {
       setPending(false);
     }
   }
 
-  const exportRows = useMemo(() => (employees.data ?? []).map((employee) => ({
-    "Employee ID": employee.employeeCode,
-    Name: employee.name,
-    Designation: employee.designation,
-    Product: employee.team,
-    Status: employee.employmentStatus,
-    "Monthly cost": majorUnits(employee.monthlyCostMinor),
-    Currency: employee.currency,
-  })), [employees.data]);
+  const exportRows = useMemo((): Record<string, string | number>[] => {
+    if (!register) {
+      return productAllocated.map((employee) => {
+        const slice = allocationSliceForProduct(allocationFor(employee.id), productId);
+        return {
+          "Employee ID": employee.employeeCode,
+          Name: employee.name,
+          Designation: employee.designation,
+          Product: selectedProductName,
+          Status: employee.employmentStatus,
+          "Allocated cost": majorUnits(slice?.amountMinor ?? 0),
+          "Allocated share": `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`,
+          Currency: currency,
+        };
+      });
+    }
+    return (employees.data ?? []).map((employee) => ({
+      "Employee ID": employee.employeeCode,
+      Name: employee.name,
+      Designation: employee.designation,
+      Product: employee.team,
+      Status: employee.employmentStatus,
+      "Monthly cost": majorUnits(employee.monthlyCostMinor),
+      Currency: employee.currency,
+    }));
+  }, [employees.data, productAllocated, register, productId, selectedProductName, currency, allocations.data]);
 
   if (!profile) return null;
   if (!allowed) return <ProductEmployeeCosts profile={profile} />;
-  if (employees.isLoading) return <LoadingBlock />;
-  if (employees.error) return <ErrorNote message={errorMessage(employees.error)} />;
+  if (employees.isLoading || allocations.isLoading) return <LoadingBlock />;
+  if (employees.error || allocations.error) return <ErrorNote message={errorMessage(employees.error ?? allocations.error)} />;
   const companySummary = summary.data;
 
   return (
     <div className="space-y-4">
-      {companySummary ? (
+      {companyRegister && register && companySummary ? (
         <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           <Mini label="Total employees" value={String(companySummary.employeeCount)} />
           <Mini label="Total employee cost" value={formatMoney(companySummary.totalEmployeeCostMinor, currency)} />
@@ -228,37 +295,45 @@ export default function EmployeesPage() {
           <Mini label="Completion" value={formatBps(companySummary.allocationCompletionBps)} />
         </section>
       ) : null}
+      {companyRegister && !register ? (
+        <section className="grid gap-3 sm:grid-cols-2">
+          <Mini label="Employees allocated" value={String(productAllocated.length)} />
+          <Mini label="Allocated cost" value={formatMoney(allocatedCostMinor, currency)} />
+        </section>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search employees" className={`${controlClass} max-w-xs`} />
         {writable ? <Button onClick={() => start()}>Add employee</Button> : null}
         {writable ? <Button variant="secondary" onClick={() => void carry()} disabled={pending}>Carry forward active allocations</Button> : null}
-        <Button variant="secondary" onClick={() => exportCsv(`bayiq-employees-${period}.csv`, exportRows)}>Export Excel-ready CSV</Button>
+        <Button variant="secondary" onClick={() => exportCsv(`bayiq-employees-${period}${register ? "" : `-${productId}`}.csv`, exportRows)}>Export Excel-ready CSV</Button>
       </div>
       {writable ? (
         <div className="rounded-2xl border border-[#E6E8EF] bg-white p-4 text-sm">
           <p className="font-medium">Import employees</p>
-          <p className="mt-1 text-[#667085]">Columns: employeeCode, name, designation, team, employmentStatus, joiningDate, monthlyCost, currency.</p>
+          <p className="mt-1 text-[#667085]">Columns: employeeCode, name, designation, team, employmentStatus, joiningDate, monthlyCost, currency. Optional allocations: BayEngage 80%; BayRewards 20%.</p>
           <input className="mt-3 block text-sm" type="file" accept=".csv,.xlsx" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importFile(file); }} />
           {importRows.length > 0 ? <Button className="mt-3" disabled={pending} onClick={() => void commitImport()}>Import {importRows.length} rows</Button> : null}
         </div>
       ) : null}
+      {filtered.length === 0 ? <EmptyState title={register ? "No employees found" : "No allocated employees"} body={register ? "Add an employee or change the search." : `Nobody has a cost share for ${selectedProductName} in ${period}.`} /> : (
       <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
         <table className="w-full min-w-[860px] text-sm">
           <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-            <tr>{["ID", "Name", "Designation", "Product", "Status", "Monthly cost", period, ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+            <tr>{["ID", "Name", "Designation", "Product", "Status", register ? "Monthly cost" : "Allocated cost", register ? period : "Share", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
           </thead>
           <tbody>
             {visible.map((employee) => {
               const allocation = allocations.data?.find((item) => item.employeeId === employee.id);
+              const slice = allocationSliceForProduct(allocation, productId);
               return (
                 <tr key={employee.id} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3">{employee.employeeCode}</td>
                   <td className="px-3 py-3 font-medium">{employee.name}</td>
                   <td className="px-3 py-3">{employee.designation}</td>
-                  <td className="px-3 py-3">{employee.team}</td>
+                  <td className="px-3 py-3">{register ? employee.team : selectedProductName}</td>
                   <td className="px-3 py-3">{EMPLOYMENT_LABEL[employee.employmentStatus]}</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(employee.monthlyCostMinor, employee.currency)}</td>
-                  <td className="px-3 py-3">{allocation ? allocation.allocations.map((slice) => `${products.data?.find((product) => product.id === slice.productId)?.name ?? slice.productId} ${(slice.percentBps / 100).toFixed(0)}%`).join(", ") : "Not allocated"}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(register ? employee.monthlyCostMinor : slice?.amountMinor ?? 0, register ? employee.currency : currency)}</td>
+                  <td className="px-3 py-3">{register ? (allocation ? allocation.allocations.map((item) => `${products.data?.find((product) => product.id === item.productId)?.name ?? item.productId} ${(item.percentBps / 100).toFixed(0)}%`).join(", ") : "Not allocated") : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}</td>
                   <td className="px-3 py-3 text-right">
                     {writable ? <button type="button" className="mr-3 text-[#344054]" onClick={() => start(employee)}>Edit</button> : null}
                     {writable ? <button type="button" className="text-[#6D28D9]" onClick={() => openAllocation(employee, allocation)}>Allocate</button> : null}
@@ -269,6 +344,7 @@ export default function EmployeesPage() {
           </tbody>
         </table>
       </div>
+      )}
       <Pagination page={page} pageCount={Math.max(1, Math.ceil(filtered.length / 25))} total={filtered.length} onPage={setPage} />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
@@ -281,6 +357,7 @@ export default function EmployeesPage() {
               <select className={controlClass} {...form.register("team")}>
                 <option value="">Select a product</option>
                 {productChoices.map((product) => <option key={product.id} value={product.name}>{product.name}</option>)}
+                {!editing ? <option value="Common">Common</option> : null}
                 {editing?.team && !productChoices.some((product) => product.name === editing.team) ? <option value={editing.team}>{editing.team}</option> : null}
               </select>
             </Field>
@@ -298,7 +375,7 @@ export default function EmployeesPage() {
       <Dialog open={!!allocating} onOpenChange={(next) => { if (!next) setAllocating(null); }}>
         <DialogContent>
           <DialogHeader title={`Allocate ${allocating?.name ?? ""}`} description={`${period} · ${allocating ? formatMoney(allocating.monthlyCostMinor, allocating.currency) : ""} · percentages must total 100.`} />
-          {allocating ? <AllocationEditor products={(products.data ?? []).filter((product) => !product.archived)} amountMinor={allocating.monthlyCostMinor} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} /> : null}
+          {allocating ? <AllocationEditor products={productChoices} amountMinor={allocating.monthlyCostMinor} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} /> : null}
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={() => setAllocating(null)}>Cancel</Button>
             <Button disabled={pending} onClick={() => void saveSplit()}>{pending ? "Saving…" : "Save allocation"}</Button>
@@ -323,7 +400,8 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
   const filtered = (lines.data ?? []).filter((line) => `${line.name} ${line.employeeCode} ${line.designation} ${productName(line.productId)}`.toLowerCase().includes(search.toLowerCase()));
   const visible = filtered.slice(page * 25, page * 25 + 25);
-  const allocated = filtered.reduce((sum, line) => sum + line.amountMinor, 0);
+  const people = new Set((lines.data ?? []).map((line) => line.employeeId)).size;
+  const allocatedAll = (lines.data ?? []).reduce((sum, line) => sum + line.amountMinor, 0);
   const exportRows = filtered.map((line) => ({
     "Employee ID": line.employeeCode,
     Name: line.name,
@@ -338,16 +416,19 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
   if (profile.productIds.length === 0) {
     return <EmptyState title="Employee costs are restricted" body="Your account is not assigned to a product. Admin and HR / Finance can open the full payroll register." />;
   }
+  if (productIds.length === 0) {
+    return <EmptyState title="Employee costs are restricted" body="You can view employee cost shares only for your assigned products." />;
+  }
   if (lines.isLoading) return <LoadingBlock />;
   if (lines.error) return <ErrorNote message={errorMessage(lines.error)} />;
 
   return (
     <div className="space-y-4">
       <section className="grid gap-3 sm:grid-cols-2">
-        <Mini label="People allocated to your products" value={String(new Set(filtered.map((line) => line.employeeId)).size)} />
-        <Mini label="Allocated cost" value={formatMoney(allocated, currency)} />
+        <Mini label={productId === "all" ? "People allocated to your products" : "Employees allocated"} value={String(people)} />
+        <Mini label="Allocated cost" value={formatMoney(allocatedAll, currency)} />
       </section>
-      <p className="text-sm text-[#667085]">Each amount is the share allocated to your product for {period}. Other products' shares and full salaries are not included.</p>
+      <p className="text-sm text-[#667085]">Each amount is the share allocated to {productId === "all" ? "your products" : productName(productId)} for {period}. Other products' shares and full salaries are not included.</p>
       <div className="flex flex-wrap gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search employees" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-employee-shares-${period}.csv`, exportRows)}>Export Excel-ready CSV</Button>

@@ -1,11 +1,38 @@
-export const ROLES = ["admin", "hr_finance", "product_manager", "viewer"] as const;
+export const ROLES = ["admin", "hr_finance", "product_head", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
+
+/** Existing Product Manager accounts keep the same access under the Product Head name. */
+export function normalizeRole(role: string): Role {
+  if (role === "product_manager" || role === "product_head") return "product_head";
+  if (role === "admin" || role === "hr_finance" || role === "viewer") return role;
+  return "viewer";
+}
 
 export const PRODUCT_STATUSES = ["active", "development", "paused", "discontinued"] as const;
 export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
 
 export const EXPENSE_TYPES = ["direct", "shared", "company"] as const;
 export type ExpenseType = (typeof EXPENSE_TYPES)[number];
+
+export const COST_TYPES = ["one_time", "recurring"] as const;
+export type CostType = (typeof COST_TYPES)[number];
+
+export const RECURRENCE_STATUSES = ["active", "paused", "stopped"] as const;
+export type RecurrenceStatus = (typeof RECURRENCE_STATUSES)[number];
+
+export interface ExpenseSeriesTemplate {
+  name: string;
+  categoryId: string;
+  amountMinor: number;
+  currency: string;
+  vendor: string;
+  description: string;
+  notes: string;
+  expenseType: ExpenseType;
+  allocationMethod: AllocationMethod;
+  allocations: AllocationSlice[];
+  transactionDay: number;
+}
 
 export const ALLOCATION_METHODS = ["direct", "percentage", "equal", "revenue", "manual"] as const;
 export type AllocationMethod = (typeof ALLOCATION_METHODS)[number];
@@ -85,6 +112,14 @@ export interface ExpenseRecord {
   createdAt: string;
   updatedAt: string;
   status: RecordStatus;
+  costType?: CostType;
+  recurrenceStartMonth?: string;
+  recurrenceEndDate?: string;
+  recurrenceStatus?: RecurrenceStatus | "";
+  recurrenceResumeMonth?: string;
+  recurringSourceId?: string;
+  monthOverride?: boolean;
+  series?: ExpenseSeriesTemplate;
 }
 
 export interface ExpenseLine {
@@ -102,6 +137,7 @@ export interface ExpenseLine {
   description: string;
   illustrative: boolean;
   status: RecordStatus;
+  costType?: CostType;
 }
 
 export interface Employee {
@@ -114,6 +150,7 @@ export interface Employee {
   joiningDate: string;
   monthlyCostMinor: number;
   currency: string;
+  productIds?: string[];
   illustrative: boolean;
   createdAt: string;
   updatedAt: string;
@@ -128,6 +165,7 @@ export interface EmployeeAllocation {
   monthlyCostMinor: number;
   allocations: AllocationSlice[];
   allocationTotalMinor: number;
+  productIds?: string[];
   illustrative: boolean;
   createdAt: string;
   updatedAt: string;

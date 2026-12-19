@@ -1,15 +1,49 @@
-import type { Role, UserProfile } from "@shared/types";
+import { normalizeRole, type Role, type UserProfile } from "@shared/types";
+
+export function isProductHead(role: Role | string): boolean {
+  return normalizeRole(role) === "product_head";
+}
 
 export function canWriteFinancials(role: Role): boolean {
   return role === "admin" || role === "hr_finance";
+}
+
+/** Admin and HR write every product. Product Heads write only assigned products. */
+export function canWriteAssignedFinancials(profile: UserProfile): boolean {
+  return canWriteFinancials(profile.role) || (isProductHead(profile.role) && profile.productIds.length > 0);
 }
 
 export function canManageProducts(role: Role): boolean {
   return role === "admin";
 }
 
+/** Products and Infrastructure Costs stay with Admin and HR / Finance. */
+export function canAccessOperationsModules(role: Role): boolean {
+  return role === "admin" || role === "hr_finance";
+}
+
+/** Employee Costs is available to every signed-in role. Product teams see assigned shares only. */
+export function canAccessEmployeeCosts(role: Role | string): boolean {
+  const normalized = normalizeRole(role);
+  return normalized === "admin" || normalized === "hr_finance" || normalized === "product_head" || normalized === "viewer";
+}
+
 export function canViewSalaries(role: Role): boolean {
   return role === "admin" || role === "hr_finance";
+}
+
+export function canManageAssignedEmployees(profile: UserProfile): boolean {
+  return canViewSalaries(profile.role);
+}
+
+export function assignedProductIds(profile: UserProfile): string[] {
+  return canWriteFinancials(profile.role) || hasCompanyAccess(profile) ? [] : profile.productIds;
+}
+
+export function ownsAssignedProducts(profile: UserProfile, productIds: string[]): boolean {
+  if (canWriteFinancials(profile.role)) return true;
+  if (!isProductHead(profile.role) || productIds.length === 0) return false;
+  return productIds.every((productId) => profile.productIds.includes(productId));
 }
 
 /** Full payroll register: every employee and their total monthly cost. Product filters use shares instead. */
@@ -26,6 +60,20 @@ export function employeeShareProductIds(profile: UserProfile, productId: string)
   if (canViewSalaries(profile.role)) return productId === "all" ? [] : [productId];
   if (productId === "all") return profile.productIds;
   return profile.productIds.includes(productId) ? [productId] : [];
+}
+
+/** Product Workspace may show names and allocated shares, never full salaries. */
+export function canViewProductEmployeeShares(profile: UserProfile, productId: string): boolean {
+  if (!productId || productId === "all") return false;
+  if (canViewSalaries(profile.role) || hasCompanyAccess(profile)) return true;
+  return profile.productIds.includes(productId);
+}
+
+/** Company payroll totals stay with Admin and HR. Product views use allocated shares only. */
+export function employeeCostSummaryScope(profile: UserProfile, productId: string): "company" | "product" | "hidden" {
+  if (canViewSalaries(profile.role) && productId === "all") return "company";
+  if (employeeShareProductIds(profile, productId).length > 0) return "product";
+  return "hidden";
 }
 
 export function canManageAccess(role: Role): boolean {

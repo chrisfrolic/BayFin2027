@@ -4,7 +4,10 @@ import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
-import { ALLOCATION_METHODS, CURRENCIES, EXPENSE_TYPES, type AllocationMethod, type ExpenseRecord, type ExpenseType } from "@shared/types";
+import { EXPENSE_TEMPLATE_ROWS, expenseImportKey, parseExpenseImportRows } from "@shared/finance-import";
+import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-expenses";
+import { ALLOCATION_METHODS, COST_TYPES, CURRENCIES, EXPENSE_TYPES, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseRecord, type ExpenseType, type RecurrenceStatus } from "@shared/types";
+import { FinanceImportCard } from "@/components/finance-import";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -13,10 +16,10 @@ import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/st
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
-import { ALLOCATION_LABEL, EXPENSE_TYPE_LABEL } from "@/lib/labels";
-import { canWriteFinancials, hasCompanyAccess } from "@/lib/permissions";
+import { ALLOCATION_LABEL, COST_TYPE_LABEL, EXPENSE_TYPE_LABEL, RECURRENCE_STATUS_LABEL } from "@/lib/labels";
+import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { getSummary, listCategories, listExpenseLines, listExpenses, listProducts, newId, saveExpense, voidExpense } from "@/services/api";
+import { getSummary, importExpenseRecords, importWrittenCount, listCategories, listExpenseLines, listExpenses, listProducts, newId, saveExpense, setRecurrenceStatus, voidExpense } from "@/services/api";
 import { toast } from "sonner";
 
 const schema = z.object({
@@ -30,6 +33,11 @@ const schema = z.object({
   description: z.string().max(500),
   expenseType: z.enum(EXPENSE_TYPES),
   notes: z.string().max(500),
+  costType: z.enum(COST_TYPES),
+  recurrenceStartMonth: z.string(),
+  recurrenceEndDate: z.string(),
+  recurrenceStatus: z.enum(RECURRENCE_STATUSES),
+  applyScope: z.enum(["month", "future"]),
 });
 
 export default function ExpensesPage() {
@@ -37,24 +45,28 @@ export default function ExpensesPage() {
   const { currency, period, productId } = useFilters();
   const client = useQueryClient();
   const company = profile ? hasCompanyAccess(profile) : false;
-  const writable = profile ? canWriteFinancials(profile.role) : false;
+  const writable = profile ? canWriteAssignedFinancials(profile) : false;
+  const productHead = profile ? isProductHead(profile.role) : false;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<ExpenseRecord | null>(null);
   const [confirm, setConfirm] = useState<ExpenseRecord | null>(null);
   const [pending, setPending] = useState(false);
+  const [importRows, setImportRows] = useState<Record<string, unknown>[]>([]);
+  const [importSummary, setImportSummary] = useState("");
   const [method, setMethod] = useState<AllocationMethod>("percentage");
   const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
-  const expenses = useQuery({ queryKey: ["expenses", currency, period], enabled: !!profile && company, queryFn: () => listExpenses(currency, period) });
+  const expenses = useQuery({ queryKey: ["expenses", currency, period], enabled: !!profile && (company || productHead), queryFn: () => listExpenses(currency, period) });
   const lines = useQuery({
     queryKey: ["expense-lines", currency, period, productId, profile?.productIds.join("|")],
     enabled: !!profile && !(company && productId === "all"),
     queryFn: () => listExpenseLines(currency, period, productId === "all" ? profile?.productIds ?? [] : [productId]),
   });
-  const form = useForm({ resolver: zodResolver(schema), defaultValues: { expenseType: "direct" as ExpenseType, currency, financialPeriod: period, name: "", categoryId: "", amount: "", transactionDate: "", vendor: "", description: "", notes: "" } });
+  const form = useForm({ resolver: zodResolver(schema), defaultValues: { expenseType: "direct" as ExpenseType, costType: "one_time" as CostType, currency, financialPeriod: period, name: "", categoryId: "", amount: "", transactionDate: "", vendor: "", description: "", notes: "", recurrenceStartMonth: period, recurrenceEndDate: "", recurrenceStatus: "active" as RecurrenceStatus, applyScope: "month" as const } });
+  const watchedCostType = form.watch("costType");
   const watchedPeriod = form.watch("financialPeriod") || period;
   const watchedType = form.watch("expenseType");
   const watchedCategory = form.watch("categoryId");
@@ -65,8 +77,25 @@ export default function ExpensesPage() {
   const usingParents = company && productId === "all";
   const tableRows = useMemo(() => {
     const query = search.toLowerCase();
-    if (usingParents) {
-      return (expenses.data ?? []).filter((record) => record.status === "posted" && `${record.name} ${record.vendor} ${record.description}`.toLowerCase().includes(query));
+    if (usingParents || productHead) {
+      const parents = (expenses.data ?? []).filter((record) => record.status === "posted" && `${record.name} ${record.vendor} ${record.description}`.toLowerCase().includes(query));
+      if (!productHead) return parents;
+      const owned = new Set(parents.map((record) => record.id));
+      const shared = (lines.data ?? []).filter((record) => record.status === "posted" && !owned.has(record.expenseId) && record.name.toLowerCase().includes(query)).map((record) => ({
+        ...record,
+        allocations: [],
+        lineIds: [],
+        notes: "",
+        expenseType: "direct" as const,
+        allocationMethod: "direct" as const,
+        allocationTotalMinor: record.amountMinor,
+        productIds: [record.productId],
+        createdBy: "",
+        createdAt: "",
+        updatedAt: "",
+        costType: normalizeCostType(record.costType),
+      }));
+      return [...parents, ...shared];
     }
     return (lines.data ?? []).filter((record) => record.status === "posted" && record.name.toLowerCase().includes(query)).map((record) => ({
       ...record,
@@ -80,6 +109,7 @@ export default function ExpensesPage() {
       createdBy: "",
       createdAt: "",
       updatedAt: "",
+      costType: normalizeCostType(record.costType),
     }));
   }, [usingParents, expenses.data, lines.data, search]);
   const pageCount = Math.max(1, Math.ceil(tableRows.length / 25));
@@ -92,6 +122,7 @@ export default function ExpensesPage() {
     Currency: record.currency,
     Product: "productId" in record && record.productId ? productName(record.productId) : "productIds" in record ? record.productIds.map(productName).join(", ") : "",
     Vendor: record.vendor,
+    "Cost Type": COST_TYPE_LABEL[normalizeCostType(record.costType)],
     Description: record.description,
   }));
 
@@ -110,6 +141,11 @@ export default function ExpensesPage() {
       description: record?.description ?? "",
       expenseType: record?.expenseType ?? "direct",
       notes: record?.notes ?? "",
+      costType: normalizeCostType(record?.costType),
+      recurrenceStartMonth: record?.recurrenceStartMonth || record?.financialPeriod || period,
+      recurrenceEndDate: record?.recurrenceEndDate ?? "",
+      recurrenceStatus: normalizeRecurrenceStatus(record?.recurrenceStatus, normalizeCostType(record?.costType)) || "active",
+      applyScope: "month",
     });
     setOpen(true);
   }
@@ -134,10 +170,31 @@ export default function ExpensesPage() {
         createdAt: editing?.createdAt ?? new Date().toISOString(),
         status: "posted",
         previousLineIds: editing?.lineIds ?? [],
+        costType: values.costType,
+        recurrenceStartMonth: values.costType === "recurring" ? values.recurrenceStartMonth || values.financialPeriod : "",
+        recurrenceEndDate: values.costType === "recurring" ? values.recurrenceEndDate : "",
+        recurrenceStatus: values.costType === "recurring" ? values.recurrenceStatus : undefined,
+        recurrenceResumeMonth: editing?.recurrenceResumeMonth ?? "",
+        recurringSourceId: editing?.recurringSourceId ?? "",
+        applyScope: values.costType === "recurring" && editing ? values.applyScope : "future",
       }, profile.id);
       await client.invalidateQueries();
       toast.success(editing ? "Expense updated" : "Expense added");
       setOpen(false);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function changeRecurrence(record: ExpenseRecord, status: "active" | "paused" | "stopped") {
+    if (!profile) return;
+    setPending(true);
+    try {
+      await setRecurrenceStatus(record, status, profile.id);
+      await client.invalidateQueries();
+      toast.success(status === "active" ? "Recurring expense resumed" : status === "paused" ? "Recurring expense paused" : "Recurring expense stopped");
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -160,10 +217,73 @@ export default function ExpensesPage() {
     }
   }
 
+  const parsedImport = parseExpenseImportRows(importRows, products.data ?? [], categories.data ?? [], { period, currency, productId, allowedProductIds: productHead ? profile?.productIds : undefined });
+
+  async function commitExpenseImport() {
+    if (!profile) return;
+    if (parsedImport.errors.length > 0) {
+      toast.error("Fix the row errors before importing.");
+      return;
+    }
+    setPending(true);
+    let imported = 0;
+    let skipped = 0;
+    try {
+      const currencies = [...new Set(parsedImport.records.map((row) => row.currency))];
+      const current = (await Promise.all(currencies.map((item) => listExpenses(item, period)))).flat();
+      const seen = new Set(current.map((record) => expenseImportKey(record)));
+      const fresh: Omit<ExpenseRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds">[] = [];
+      for (const row of parsedImport.records) {
+        const key = expenseImportKey({ ...row, productIds: row.allocations.map((slice) => slice.productId) });
+        if (seen.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        seen.add(key);
+        fresh.push({
+          id: newId("expenses"),
+          name: row.name,
+          categoryId: row.categoryId,
+          amountMinor: row.amountMinor,
+          currency: row.currency,
+          transactionDate: row.transactionDate,
+          financialPeriod: row.financialPeriod,
+          vendor: row.vendor,
+          productId: row.expenseType === "direct" ? row.allocations[0]?.productId ?? null : null,
+          description: row.description,
+          expenseType: row.expenseType,
+          allocationMethod: row.allocationMethod,
+          allocations: row.allocations,
+          notes: row.notes,
+          illustrative: false,
+          createdBy: profile.id,
+          createdAt: new Date().toISOString(),
+          status: row.status,
+          costType: row.costType,
+          recurrenceStartMonth: row.recurrenceStartMonth,
+          recurrenceEndDate: row.recurrenceEndDate,
+          recurrenceStatus: row.costType === "recurring" ? "active" : undefined,
+          recurringSourceId: "",
+        });
+      }
+      if (fresh.length > 0) imported = await importExpenseRecords(fresh, profile.id);
+      await client.invalidateQueries();
+      setImportSummary(`Imported ${imported}, skipped ${skipped}, failed 0.`);
+      toast.success(`Imported ${imported} expenses`);
+      setImportRows([]);
+    } catch (error) {
+      imported = importWrittenCount(error);
+      setImportSummary(`Imported ${imported}, skipped ${skipped}, failed ${parsedImport.records.length - imported - skipped}.`);
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
   if (!profile) return null;
-  if ((usingParents ? expenses.isLoading : lines.isLoading)) return <LoadingBlock />;
+  if ((usingParents || productHead ? expenses.isLoading || (productHead && lines.isLoading) : lines.isLoading)) return <LoadingBlock />;
   if (expenses.error || lines.error) return <ErrorNote message={errorMessage(expenses.error ?? lines.error)} />;
-  const selectable = (products.data ?? []).filter((product) => !product.archived);
+  const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
   const payrollWarning = /employee/i.test(categoryName(watchedCategory));
 
   return (
@@ -172,15 +292,30 @@ export default function ExpensesPage() {
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search expenses" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-expenses-${period}.csv`, exportRows)}>Export CSV</Button>
         <Button variant="secondary" onClick={() => exportExcel(`bayiq-expenses-${period}.xlsx`, exportRows, "Expenses")}>Export Excel</Button>
-        {writable && usingParents ? <Button onClick={() => start()}>Add expense</Button> : null}
-        {writable && !usingParents ? <span className="text-sm text-[#667085]">Choose All products to edit shared expenses.</span> : null}
+        {writable && (usingParents || productHead) ? <Button onClick={() => start()}>Add expense</Button> : null}
+        {writable && !usingParents && !productHead ? <span className="text-sm text-[#667085]">Choose All products to edit shared expenses.</span> : null}
         {!writable ? <span className="text-sm text-[#667085]">Read only</span> : null}
       </div>
+      {writable ? (
+        <FinanceImportCard
+          title="Import expenses"
+          instructions="Columns: Date or Month, Product, Expense Category, Expense Subcategory, Vendor, Cost Type, Description, Amount, Currency, Payment Status. Cost Type is One Time or Recurring. Blank Cost Type is One Time. Use Allocations for shared costs, for example BayEngage 60%; BayRewards 40%. Rows must match the selected month and product filter."
+          templateName="bayiq-expense-import-template.xlsx"
+          templateRows={EXPENSE_TEMPLATE_ROWS}
+          previewColumns={["Date", "Name", "Category", "Amount", "Currency", "Product"]}
+          previewRows={parsedImport.records.map((row) => [row.transactionDate, row.name, categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, row.allocations.map((slice) => productName(slice.productId)).join(", ") || "Company"])}
+          errors={parsedImport.errors}
+          pending={pending}
+          onRows={(rows) => { setImportRows(rows); setImportSummary(""); }}
+          onImport={() => void commitExpenseImport()}
+        />
+      ) : null}
+      {importSummary ? <p className="text-sm text-[#667085]">{importSummary}</p> : null}
       {visible.length === 0 ? <EmptyState title="No expenses in this month" body="Posted expenses for the selected period appear here." /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[860px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{["Date", "Name", "Category", "Amount", "Product", "Vendor", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+              <tr>{["Date", "Name", "Category", "Amount", "Product", "Vendor", "Cost Type", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
             </thead>
             <tbody>
               {visible.map((record) => (
@@ -191,10 +326,15 @@ export default function ExpensesPage() {
                   <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">{record.productIds.length > 0 ? record.productIds.map(productName).join(", ") : "Unallocated"}</td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
+                  <td className="px-3 py-3">{COST_TYPE_LABEL[normalizeCostType(record.costType)]}{normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && record.recurrenceStatus ? ` · ${RECURRENCE_STATUS_LABEL[normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") || "active"]}` : ""}</td>
                   <td className="px-3 py-3 text-right">
-                    {writable && usingParents && "lineIds" in record ? (
+                    {writable && (usingParents || productHead) && "lineIds" in record && record.lineIds.length > 0 ? (
                       <>
                         <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record as ExpenseRecord)}>Edit</button>
+                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") === "active" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "paused")}>Pause</button> : null}
+                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") === "paused" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "active")}>Resume</button> : null}
+                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") === "stopped" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "active")}>Reactivate</button> : null}
+                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") !== "stopped" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "stopped")}>Stop</button> : null}
                         <button type="button" className="text-rose-700" onClick={() => setConfirm(record as ExpenseRecord)}>Remove</button>
                       </>
                     ) : null}
@@ -220,8 +360,30 @@ export default function ExpensesPage() {
               <Field label="Expense date"><input type="date" className={controlClass} {...form.register("transactionDate")} /></Field>
               <Field label="Financial month"><input type="month" className={controlClass} {...form.register("financialPeriod")} /></Field>
               <Field label="Vendor"><input className={controlClass} {...form.register("vendor")} /></Field>
+              <Field label="Cost Type">
+                <select className={controlClass} {...form.register("costType")}>{COST_TYPES.map((type) => <option key={type} value={type}>{COST_TYPE_LABEL[type]}</option>)}</select>
+              </Field>
+              {watchedCostType === "recurring" ? (
+                <>
+                  <Field label="Recurrence start month"><input type="month" className={controlClass} {...form.register("recurrenceStartMonth")} /></Field>
+                  <Field label="Recurrence end date"><input type="date" className={controlClass} {...form.register("recurrenceEndDate")} /></Field>
+                  {editing ? (
+                    <Field label="Recurrence status">
+                      <select className={controlClass} {...form.register("recurrenceStatus")}>{RECURRENCE_STATUSES.map((status) => <option key={status} value={status}>{RECURRENCE_STATUS_LABEL[status]}</option>)}</select>
+                    </Field>
+                  ) : null}
+                </>
+              ) : null}
+              {editing && watchedCostType === "recurring" ? (
+                <Field label="Apply changes">
+                  <select className={controlClass} {...form.register("applyScope")}>
+                    <option value="month">This month only</option>
+                    <option value="future">This and future months</option>
+                  </select>
+                </Field>
+              ) : null}
               <Field label="Expense type">
-                <select className={controlClass} {...form.register("expenseType")}>{EXPENSE_TYPES.map((type) => <option key={type} value={type}>{EXPENSE_TYPE_LABEL[type]}</option>)}</select>
+                <select className={controlClass} {...form.register("expenseType")}>{EXPENSE_TYPES.filter((type) => !productHead || type !== "company").map((type) => <option key={type} value={type}>{EXPENSE_TYPE_LABEL[type]}</option>)}</select>
               </Field>
               <Field label="Description"><input className={controlClass} {...form.register("description")} /></Field>
               <Field label="Notes"><input className={controlClass} {...form.register("notes")} /></Field>

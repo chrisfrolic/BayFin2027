@@ -1,4 +1,4 @@
-import type { EmployeeCostLine, EmploymentStatus, RecordStatus } from "./types";
+import type { AllocationSlice, EmployeeAllocation, EmployeeCostLine, EmploymentStatus, RecordStatus } from "./types";
 
 /** Display fields copied onto a product share. Salary totals are intentionally absent. */
 export interface EmployeeCostIdentity {
@@ -46,6 +46,15 @@ export function buildEmployeeCostLines(input: EmployeeCostLineInput): EmployeeCo
     illustrative: input.illustrative,
     status: input.status,
   }));
+}
+
+export function allocationSliceForProduct(allocation: EmployeeAllocation | undefined, productId: string): AllocationSlice | undefined {
+  if (!allocation || !productId || productId === "all") return undefined;
+  return allocation.allocations.find((slice) => slice.productId === productId);
+}
+
+export function employeeAllocatedToProduct(allocation: EmployeeAllocation | undefined, productId: string): boolean {
+  return allocationSliceForProduct(allocation, productId) != null;
 }
 
 export function employeeCostLineBody(line: EmployeeCostLine): Omit<EmployeeCostLine, "id"> {

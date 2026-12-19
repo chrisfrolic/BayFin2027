@@ -4,7 +4,9 @@ import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { parseMoneyToMinor, minorToInput, formatMoney } from "@shared/money";
+import { parseRevenueImportRows, REVENUE_TEMPLATE_ROWS, revenueImportKey } from "@shared/finance-import";
 import { CURRENCIES, type RevenueRecord } from "@shared/types";
+import { FinanceImportCard } from "@/components/finance-import";
 import { Field } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -13,9 +15,9 @@ import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/st
 import { useAuth } from "@/context/AuthContext";
 import { useFilters, useHeaderAction } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
-import { canWriteFinancials, hasCompanyAccess } from "@/lib/permissions";
+import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { listCategories, listProducts, listRevenue, newId, saveRevenue, voidRevenue } from "@/services/api";
+import { importRevenueRecords, importWrittenCount, listCategories, listProducts, listRevenue, newId, saveRevenue, voidRevenue } from "@/services/api";
 import { toast } from "sonner";
 
 const schema = z.object({
@@ -41,6 +43,8 @@ export default function RevenuePage() {
   const [editing, setEditing] = useState<RevenueRecord | null>(null);
   const [confirm, setConfirm] = useState<RevenueRecord | null>(null);
   const [pending, setPending] = useState(false);
+  const [importRows, setImportRows] = useState<Record<string, unknown>[]>([]);
+  const [importSummary, setImportSummary] = useState("");
   const company = profile ? hasCompanyAccess(profile) : false;
   const scope = useMemo(() => {
     if (!profile) return { company: false, productIds: [] as string[] };
@@ -50,7 +54,7 @@ export default function RevenuePage() {
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "revenue"], queryFn: () => listCategories("revenue_categories") });
   const revenue = useQuery({ queryKey: ["revenue", currency, period, scope.company, scope.productIds.join("|")], enabled: !!profile, queryFn: () => listRevenue(currency, period, scope) });
-  const writable = profile ? canWriteFinancials(profile.role) : false;
+  const writable = profile ? canWriteAssignedFinancials(profile) : false;
   const form = useForm<FormValues>({ resolver: zodResolver(schema) });
   const name = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
   const categoryName = (id: string) => categories.data?.find((category) => category.id === id)?.name ?? id;
@@ -140,10 +144,63 @@ export default function RevenuePage() {
     }
   }
 
+  const parsedImport = parseRevenueImportRows(importRows, products.data ?? [], categories.data ?? [], { period, currency, productId, allowedProductIds: profile && isProductHead(profile.role) ? profile.productIds : undefined });
+
+  async function commitRevenueImport() {
+    if (!profile) return;
+    if (parsedImport.errors.length > 0) {
+      toast.error("Fix the row errors before importing.");
+      return;
+    }
+    setPending(true);
+    let imported = 0;
+    let skipped = 0;
+    try {
+      const currencies = [...new Set(parsedImport.records.map((row) => row.currency))];
+      const existing = (await Promise.all(currencies.map((item) => listRevenue(item, period, { company: true, productIds: [] })))).flat();
+      const fresh: Omit<RevenueRecord, "updatedAt">[] = [];
+      const seen = new Set(existing.map((record) => revenueImportKey(record)));
+      for (const row of parsedImport.records) {
+        const key = revenueImportKey(row);
+        if (seen.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        seen.add(key);
+        fresh.push({
+          id: newId("revenue"),
+          productId: row.productId,
+          categoryId: row.categoryId,
+          amountMinor: row.amountMinor,
+          currency: row.currency,
+          transactionDate: row.transactionDate,
+          financialPeriod: row.financialPeriod,
+          description: row.description,
+          referenceNumber: row.referenceNumber,
+          illustrative: false,
+          createdBy: profile.id,
+          createdAt: new Date().toISOString(),
+          status: row.status,
+        });
+      }
+      if (fresh.length > 0) imported = await importRevenueRecords(fresh, profile.id);
+      await client.invalidateQueries();
+      setImportSummary(`Imported ${imported}, skipped ${skipped}, failed 0.`);
+      toast.success(`Imported ${imported} revenue records`);
+      setImportRows([]);
+    } catch (error) {
+      imported = importWrittenCount(error);
+      setImportSummary(`Imported ${imported}, skipped ${skipped}, failed ${parsedImport.records.length - imported - skipped}.`);
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
   if (!profile) return null;
   if (revenue.isLoading) return <LoadingBlock />;
   if (revenue.error) return <ErrorNote message={errorMessage(revenue.error)} />;
-  const choices = (products.data ?? []).filter((product) => !product.archived && product.status !== "discontinued");
+  const choices = (products.data ?? []).filter((product) => !product.archived && product.status !== "discontinued" && (!profile || !isProductHead(profile.role) || profile.productIds.includes(product.id)));
 
   return (
     <div className="space-y-4">
@@ -153,6 +210,21 @@ export default function RevenuePage() {
         <Button variant="secondary" onClick={() => exportExcel(`bayiq-revenue-${period}.xlsx`, exportRows, "Revenue")}>Export Excel</Button>
         {writable ? <Button onClick={() => start()}>Add revenue</Button> : <span className="text-sm text-[#667085]">Read only</span>}
       </div>
+      {writable ? (
+        <FinanceImportCard
+          title="Import revenue"
+          instructions="Columns: Date or Month, Product, Revenue Category, Revenue Source, Description, Amount, Currency, Status. Optional fields may be blank. Rows must match the selected month and product filter."
+          templateName="bayiq-revenue-import-template.xlsx"
+          templateRows={REVENUE_TEMPLATE_ROWS}
+          previewColumns={["Date", "Product", "Category", "Amount", "Currency", "Source"]}
+          previewRows={parsedImport.records.map((row) => [row.transactionDate, name(row.productId), categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, row.referenceNumber])}
+          errors={parsedImport.errors}
+          pending={pending}
+          onRows={(rows) => { setImportRows(rows); setImportSummary(""); }}
+          onImport={() => void commitRevenueImport()}
+        />
+      ) : null}
+      {importSummary ? <p className="text-sm text-[#667085]">{importSummary}</p> : null}
       {visible.length === 0 ? <EmptyState title="No revenue in this month" body="Revenue posted for the selected period and currency appears here." /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[860px] text-sm">

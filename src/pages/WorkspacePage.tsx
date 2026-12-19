@@ -8,8 +8,8 @@ import { KpiCard } from "@/components/kpi-card";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
-import { categoryLabel } from "@/lib/labels";
-import { canViewSalaries, hasCompanyAccess } from "@/lib/permissions";
+import { categoryLabel, EMPLOYMENT_LABEL } from "@/lib/labels";
+import { canViewProductEmployeeShares, hasCompanyAccess } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
 import { getSummary, listCategories, listEmployeeCostLines, listProducts } from "@/services/api";
 
@@ -35,11 +35,12 @@ export default function WorkspacePage() {
     queryFn: () => Promise.all(periods.map((item) => getSummary(currency, item, selected ?? null))),
   });
   const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
-  const sharesEnabled = !!profile && !!selected && (canViewSalaries(profile.role) || profile.productIds.includes(selected));
+  const sharesEnabled = !!profile && !!selected && canViewProductEmployeeShares(profile, selected);
+  const shareIds = sharesEnabled && selected ? [selected] : [];
   const shares = useQuery({
-    queryKey: ["employee-shares", currency, period, selected],
+    queryKey: ["employee-shares", currency, period, shareIds.join("|"), "workspace"],
     enabled: sharesEnabled,
-    queryFn: () => listEmployeeCostLines(currency, period, selected ? [selected] : []),
+    queryFn: () => listEmployeeCostLines(currency, period, shareIds),
   });
 
   if (!profile) return null;
@@ -59,6 +60,9 @@ export default function WorkspacePage() {
   }));
   const slices = summary.expenseByCategory.map((category) => ({ id: category.categoryId, label: categoryLabel(category.categoryId, names), amountMinor: category.amountMinor }));
   const active = summary.expenseByCategory.find((category) => category.categoryId === categoryId);
+  const allocated = [...(shares.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const peopleAllocated = new Set(allocated.map((line) => line.employeeId)).size;
+  const allocatedCost = allocated.reduce((sum, line) => sum + line.amountMinor, 0);
 
   return (
     <div className="space-y-5">
@@ -89,28 +93,38 @@ export default function WorkspacePage() {
       </section>
       <Panel title="Employee cost shares">
         <p className="mb-3 text-sm text-[#667085]">People with cost allocated to this product. The amount is this product's share, not the person's total cost.</p>
-        {!sharesEnabled ? <p className="text-sm text-[#667085]">Individual shares are visible to this product's team, plus Admin and HR / Finance. The employee cost total above stays on the product summary.</p> : null}
+        {!sharesEnabled ? <p className="text-sm text-[#667085]">Individual shares are visible for products assigned to this account.</p> : null}
         {shares.isLoading ? <p className="text-sm text-[#667085]">Loading allocated employees…</p> : null}
         {shares.error ? <ErrorNote message={errorMessage(shares.error)} /> : null}
-        {sharesEnabled && !shares.isLoading && !shares.error && (shares.data ?? []).length === 0 ? <p className="text-sm text-[#667085]">No employee cost is allocated to this product for {periodLabel(period)}.</p> : null}
-        {(shares.data ?? []).length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-sm">
-              <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-                <tr>{["Employee", "Designation", "Allocated cost", "Share"].map((label) => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr>
-              </thead>
-              <tbody>
-                {(shares.data ?? []).map((line) => (
-                  <tr key={line.id} className="border-b border-[#F2F4F7]">
-                    <td className="px-2 py-2 font-medium">{line.name}</td>
-                    <td className="px-2 py-2">{line.designation}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(line.amountMinor, currency)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {sharesEnabled && !shares.isLoading && !shares.error ? (
+          <>
+            <dl className="mb-4 grid gap-3 sm:grid-cols-3">
+              <ShareStat label="People allocated" value={String(peopleAllocated)} />
+              <ShareStat label="Allocated employee cost" value={formatMoney(allocatedCost, currency)} />
+              <ShareStat label="Month and currency" value={`${periodLabel(period)} · ${currency}`} />
+            </dl>
+            {allocated.length === 0 ? <p className="text-sm text-[#667085]">No employee cost is allocated to this product for {periodLabel(period)}.</p> : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-sm">
+                  <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
+                    <tr>{["Employee Name", "Designation", "Employment Status", "Monthly Cost", "Allocation Percentage", "Month"].map((label) => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {allocated.map((line) => (
+                      <tr key={line.id} className="border-b border-[#F2F4F7]">
+                        <td className="px-2 py-2 font-medium">{line.name}</td>
+                        <td className="px-2 py-2">{line.designation || "—"}</td>
+                        <td className="px-2 py-2">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
+                        <td className="px-2 py-2 text-right tabular-nums">{formatMoney(line.amountMinor, currency)}</td>
+                        <td className="px-2 py-2 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
+                        <td className="px-2 py-2">{periodLabel(line.financialPeriod)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         ) : null}
       </Panel>
       <Panel title="Monthly financial records">
@@ -153,5 +167,14 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
       <h2 className="mb-3 font-semibold">{title}</h2>
       {children}
     </section>
+  );
+}
+
+function ShareStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-xl border border-[#E6E8EF] bg-[#F8F9FC] px-4 py-3">
+      <dt className="text-xs text-[#667085]">{label}</dt>
+      <dd className="mt-1 text-base font-semibold tabular-nums">{value}</dd>
+    </div>
   );
 }

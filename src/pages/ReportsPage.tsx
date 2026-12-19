@@ -8,9 +8,9 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { categoryLabel } from "@/lib/labels";
-import { employeeShareProductIds, hasCompanyAccess, salaryRegisterVisible } from "@/lib/permissions";
+import { canAccessOperationsModules, employeeShareProductIds, hasCompanyAccess, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { getSummary, listCategories, listEmployeeCostLines, listEmployees, listExpenses, listInfrastructure, listProducts, listRevenue } from "@/services/api";
+import { getSummary, listCategories, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
 
 const REPORTS = [
   ["company", "Company financial summary"],
@@ -87,7 +87,22 @@ export default function ReportsPage() {
           Description: record.description,
         }));
       }
+      if (report === "infrastructure" && !canAccessOperationsModules(profile.role)) return [];
+      if (report === "employees" && !canAccessOperationsModules(profile.role)) return [];
       if (report === "expenses" || report === "infrastructure") {
+        if (!company) {
+          const ids = productId === "all" ? profile.productIds : [productId];
+          const groups = await Promise.all(periods.map((item) => (report === "expenses" ? listExpenseLines(currency, item, ids) : listInfrastructureLines(currency, item, ids))));
+          return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || ("categoryId" in record ? record.categoryId === categoryId : record.infraCategory === categoryId))).map((record) => ({
+            Date: record.transactionDate,
+            Period: record.financialPeriod,
+            Name: record.name,
+            Category: "categoryId" in record ? categoryLabel(record.categoryId, names) : record.infraCategory,
+            Amount: majorUnits(record.amountMinor),
+            Currency: record.currency,
+            Products: productName(record.productId),
+          }));
+        }
         const groups = await Promise.all(periods.map((item) => (report === "expenses" ? listExpenses(currency, item) : listInfrastructure(currency, item))));
         return groups.flat().filter((record) => record.status === "posted" && (productId === "all" || ("productIds" in record && record.productIds.includes(productId))) && (categoryId === "all" || ("categoryId" in record ? record.categoryId === categoryId : record.infraCategory === categoryId))).map((record) => ({
           Date: record.transactionDate,
@@ -135,7 +150,7 @@ export default function ReportsPage() {
       <div className="grid gap-3 rounded-2xl border border-[#E6E8EF] bg-white p-4 md:grid-cols-4">
         <label className="text-sm font-medium">Report
           <select className={`${controlClass} mt-1`} value={report} onChange={(event) => setReport(event.target.value as (typeof REPORTS)[number][0])}>
-            {REPORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {REPORTS.filter(([value]) => canAccessOperationsModules(profile.role) || (value !== "employees" && value !== "infrastructure")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="text-sm font-medium">From

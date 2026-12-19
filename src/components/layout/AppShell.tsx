@@ -21,18 +21,18 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { ROLE_LABEL } from "@/lib/labels";
-import { canViewSalaries, hasCompanyAccess } from "@/lib/permissions";
+import { canAccessEmployeeCosts, canAccessOperationsModules, hasCompanyAccess } from "@/lib/permissions";
 import { listProducts } from "@/services/api";
 import { cn } from "@/lib/utils";
 
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/workspace", label: "Product Workspace", icon: Layers },
-  { to: "/products", label: "Products", icon: Package },
+  { to: "/products", label: "Products", icon: Package, operations: true },
   { to: "/revenue", label: "Revenue", icon: Wallet },
   { to: "/expenses", label: "Expenses", icon: Receipt },
-  { to: "/employees", label: "Employee Costs", icon: Users, salary: true },
-  { to: "/infrastructure", label: "Infrastructure Costs", icon: Server },
+  { to: "/employees", label: "Employee Costs", icon: Users, employeeCosts: true },
+  { to: "/infrastructure", label: "Infrastructure Costs", icon: Server, operations: true },
   { to: "/reports", label: "Reports", icon: BarChart3 },
   { to: "/settings", label: "Settings", icon: Settings, admin: true },
 ];
@@ -86,7 +86,8 @@ export function AppShell() {
         {NAV.filter((item) => {
           if (!profile) return false;
           if (item.admin && profile.role !== "admin") return false;
-          if (item.salary && !canViewSalaries(profile.role) && profile.productIds.length === 0) return false;
+          if (item.operations && !canAccessOperationsModules(profile.role)) return false;
+          if ("employeeCosts" in item && item.employeeCosts && !canAccessEmployeeCosts(profile.role)) return false;
           return true;
         }).map((item) => (
           <NavLink

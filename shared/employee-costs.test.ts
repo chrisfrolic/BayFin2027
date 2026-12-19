@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { prepareAllocation } from "./finance";
-import { buildEmployeeCostLines, employeeCostLineBody } from "./employee-costs";
+import { allocationSliceForProduct, buildEmployeeCostLines, employeeAllocatedToProduct, employeeCostLineBody } from "./employee-costs";
+import type { EmployeeAllocation } from "./types";
 
 const employee = {
   id: "emp-01",
@@ -62,5 +63,31 @@ describe("employee cost shares", () => {
       expect(JSON.stringify(body)).not.toContain("allocationTotalMinor");
       expect(body.amountMinor).not.toBe(500_000);
     }
+  });
+
+  it("keeps a multi-product employee on each allocated product with that product's share", () => {
+    const allocation: EmployeeAllocation = {
+      id: "emp-01_2026-12",
+      employeeId: "emp-01",
+      financialPeriod: "2026-12",
+      currency: "USD",
+      monthlyCostMinor: 500_000,
+      allocations: [
+        { productId: "bayengage", percentBps: 6_000, amountMinor: 300_000 },
+        { productId: "bayrewards", percentBps: 4_000, amountMinor: 200_000 },
+      ],
+      allocationTotalMinor: 500_000,
+      illustrative: false,
+      createdAt: "2026-12-16T00:00:00.000Z",
+      updatedAt: "2026-12-16T00:00:00.000Z",
+      createdBy: "admin",
+    };
+    expect(employeeAllocatedToProduct(allocation, "bayengage")).toBe(true);
+    expect(employeeAllocatedToProduct(allocation, "bayrewards")).toBe(true);
+    expect(employeeAllocatedToProduct(allocation, "inboxeagle")).toBe(false);
+    expect(employeeAllocatedToProduct(allocation, "all")).toBe(false);
+    expect(allocationSliceForProduct(allocation, "bayengage")).toEqual({ productId: "bayengage", percentBps: 6_000, amountMinor: 300_000 });
+    expect(allocationSliceForProduct(allocation, "bayrewards")?.amountMinor).toBe(200_000);
+    expect(allocationSliceForProduct(allocation, "bayengage")?.amountMinor).not.toBe(allocation.monthlyCostMinor);
   });
 });

@@ -17,7 +17,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { INFRA_LABEL } from "@/lib/labels";
-import { canWriteFinancials, hasCompanyAccess } from "@/lib/permissions";
+import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
 
@@ -38,7 +38,8 @@ export default function InfrastructurePage() {
   const { currency, period, productId } = useFilters();
   const client = useQueryClient();
   const company = profile ? hasCompanyAccess(profile) : false;
-  const writable = profile ? canWriteFinancials(profile.role) : false;
+  const writable = profile ? canWriteAssignedFinancials(profile) : false;
+  const productHead = profile ? isProductHead(profile.role) : false;
   const usingParents = company && productId === "all";
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -49,25 +50,25 @@ export default function InfrastructurePage() {
   const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
   const [pending, setPending] = useState(false);
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
-  const records = useQuery({ queryKey: ["infra", currency, period], enabled: !!profile && usingParents, queryFn: () => listInfrastructure(currency, period) });
+  const records = useQuery({ queryKey: ["infra", currency, period], enabled: !!profile && (usingParents || productHead), queryFn: () => listInfrastructure(currency, period) });
   const lines = useQuery({
     queryKey: ["infra-lines", currency, period, productId],
-    enabled: !!profile && !usingParents,
+    enabled: !!profile && (!usingParents || productHead),
     queryFn: () => listInfrastructureLines(currency, period, productId === "all" ? profile?.productIds ?? [] : [productId]),
   });
   const periods = periodsEnding(period, 6);
   const trend = useQuery({
     queryKey: ["summaries", "infra", currency, productId, periods.join("|")],
     enabled: !!profile,
-    queryFn: () => Promise.all(periods.map((item) => getSummary(currency, item, usingParents ? null : productId === "all" ? null : productId))),
+    queryFn: () => Promise.all(periods.map((item) => getSummary(currency, item, company && productId === "all" ? null : productId === "all" ? profile?.productIds[0] ?? null : productId))),
   });
-  const summary = useQuery({ queryKey: ["summary", currency, period, "weights"], enabled: open, queryFn: () => getSummary(currency, period, null) });
+  const summary = useQuery({ queryKey: ["summary", currency, period, "weights"], enabled: open && company, queryFn: () => getSummary(currency, period, null) });
   const form = useForm({ resolver: zodResolver(schema) });
-  const source = usingParents ? records.data ?? [] : [];
+  const source = usingParents || productHead ? records.data ?? [] : [];
   const filtered = source.filter((record) => record.status === "posted" && record.name.toLowerCase().includes(search.toLowerCase()));
   const lineRows = (lines.data ?? []).filter((record) => record.status === "posted" && record.name.toLowerCase().includes(search.toLowerCase()));
-  const total = usingParents ? filtered.length : lineRows.length;
-  const exportRows = (usingParents ? filtered : lineRows).map((record) => ({
+  const total = usingParents || productHead ? filtered.length : lineRows.length;
+  const exportRows = (usingParents || productHead ? filtered : lineRows).map((record) => ({
     Date: record.transactionDate,
     Name: record.name,
     Category: INFRA_LABEL[record.infraCategory],
@@ -149,7 +150,7 @@ export default function InfrastructurePage() {
       <div className="flex flex-wrap gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search infrastructure" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-infrastructure-${period}.csv`, exportRows)}>Export CSV</Button>
-        {writable && usingParents ? <Button onClick={() => start()}>Add infrastructure cost</Button> : null}
+        {writable && (usingParents || productHead) ? <Button onClick={() => start()}>Add infrastructure cost</Button> : null}
       </div>
       {total === 0 ? <EmptyState title={`No infrastructure costs for ${periodLabel(period)}`} body="Add AWS, Firebase, hosting, and other platform costs, then allocate them across products." /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
@@ -158,7 +159,7 @@ export default function InfrastructurePage() {
               <tr>{["Date", "Name", "Category", "Amount", "Vendor", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
             </thead>
             <tbody>
-              {(usingParents ? filtered : lineRows).slice(page * 25, page * 25 + 25).map((record) => (
+              {(usingParents || productHead ? filtered : lineRows).slice(page * 25, page * 25 + 25).map((record) => (
                 <tr key={record.id} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3">{record.transactionDate}</td>
                   <td className="px-3 py-3">{record.name}</td>
@@ -166,7 +167,7 @@ export default function InfrastructurePage() {
                   <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
                   <td className="px-3 py-3 text-right">
-                    {writable && usingParents ? (
+                    {writable && (usingParents || productHead) ? (
                       <>
                         <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record as InfrastructureCost)}>Edit</button>
                         <button type="button" className="text-rose-700" onClick={() => setConfirm(record as InfrastructureCost)}>Remove</button>
@@ -195,7 +196,7 @@ export default function InfrastructurePage() {
               <Field label="Description"><input className={controlClass} {...form.register("description")} /></Field>
               <Field label="Notes"><input className={controlClass} {...form.register("notes")} /></Field>
             </div>
-            <AllocationEditor products={(products.data ?? []).filter((product) => !product.archived)} amountMinor={safe(form.watch("amount"))} expenseType={rows.some((row) => row.productId) ? "shared" : "company"} method={method} onMethod={setMethod} rows={rows} onRows={setRows} revenueWeights={(summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }))} />
+            <AllocationEditor products={(products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)))} amountMinor={safe(form.watch("amount"))} expenseType={rows.some((row) => row.productId) ? "shared" : "company"} method={method} onMethod={setMethod} rows={rows} onRows={setRows} revenueWeights={(summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }))} />
             <DialogFooter>
               <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
               <Button disabled={pending} type="submit">{pending ? "Saving…" : "Save"}</Button>

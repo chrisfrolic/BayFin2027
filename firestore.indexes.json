@@ -18,6 +18,14 @@
       ]
     },
     {
+      "collectionGroup": "expenses",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "currency", "order": "ASCENDING" },
+        { "fieldPath": "costType", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "expense_lines",
       "queryScope": "COLLECTION",
       "fields": [

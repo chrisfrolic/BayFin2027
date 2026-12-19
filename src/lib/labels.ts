@@ -1,9 +1,9 @@
-import type { AllocationMethod, EmploymentStatus, ExpenseType, InfraCategory, ProductStatus, Role } from "@shared/types";
+import type { AllocationMethod, CostType, EmploymentStatus, ExpenseType, InfraCategory, ProductStatus, RecurrenceStatus, Role } from "@shared/types";
 
 export const ROLE_LABEL: Record<Role, string> = {
   admin: "Admin",
   hr_finance: "HR / Finance",
-  product_manager: "Product Manager",
+  product_head: "Product Head",
   viewer: "Viewer",
 };
 
@@ -18,6 +18,17 @@ export const EXPENSE_TYPE_LABEL: Record<ExpenseType, string> = {
   direct: "Direct expense",
   shared: "Shared expense",
   company: "Company-level expense",
+};
+
+export const COST_TYPE_LABEL: Record<CostType, string> = {
+  one_time: "One Time",
+  recurring: "Recurring",
+};
+
+export const RECURRENCE_STATUS_LABEL: Record<RecurrenceStatus, string> = {
+  active: "Active",
+  paused: "Paused",
+  stopped: "Stopped",
 };
 
 export const ALLOCATION_LABEL: Record<AllocationMethod, string> = {

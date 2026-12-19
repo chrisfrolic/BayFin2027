@@ -1,7 +1,20 @@
 import { initializeApp } from "firebase-admin/app";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { onDocumentWritten } from "firebase-functions/v2/firestore";
+import { onSchedule } from "firebase-functions/v2/scheduler";
 import { recomputePeriod } from "./recompute";
+import { generateRecurringExpenses } from "./recurring";
+
+function currentFinancialPeriod(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(now);
+  const year = parts.find((part) => part.type === "year")?.value;
+  const month = parts.find((part) => part.type === "month")?.value;
+  return `${year}-${month}`;
+}
 
 initializeApp();
 setGlobalOptions({ region: "asia-south1", maxInstances: 10 });
@@ -27,8 +40,19 @@ async function refresh(before: PeriodDoc | undefined, after: PeriodDoc | undefin
 export const onRevenueWritten = onDocumentWritten("revenue/{id}", (event) =>
   refresh(event.data?.before.data(), event.data?.after.data()),
 );
-export const onExpenseWritten = onDocumentWritten("expenses/{id}", (event) =>
-  refresh(event.data?.before.data(), event.data?.after.data()),
+export const onExpenseWritten = onDocumentWritten("expenses/{id}", async (event) => {
+  await refresh(event.data?.before.data(), event.data?.after.data());
+  const after = event.data?.after.data();
+  if (after?.costType === "recurring" && (!after.recurringSourceId || after.recurringSourceId === event.params.id)) {
+    await generateRecurringExpenses(currentFinancialPeriod());
+  }
+});
+
+export const generateMonthlyRecurringExpenses = onSchedule(
+  { schedule: "15 0 1 * *", timeZone: "Asia/Kolkata", region: "asia-south1" },
+  async () => {
+    await generateRecurringExpenses(currentFinancialPeriod());
+  },
 );
 export const onInfrastructureWritten = onDocumentWritten("infrastructure_costs/{id}", (event) =>
   refresh(event.data?.before.data(), event.data?.after.data()),

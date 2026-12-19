@@ -14,7 +14,7 @@ import { useFilters, useHeaderAction } from "@/context/FilterContext";
 import { combineAssigned, emptySummary } from "@/lib/combine";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { categoryLabel, infraGroup } from "@/lib/labels";
-import { canViewSalaries, canWriteFinancials, employeeShareProductIds, hasCompanyAccess } from "@/lib/permissions";
+import { canAccessOperationsModules, canViewSalaries, canWriteFinancials, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
 import {
   getSettings,
@@ -52,6 +52,8 @@ export default function OverviewPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
   const company = profile ? hasCompanyAccess(profile) : false;
+  const summaryScope = profile ? employeeCostSummaryScope(profile, productId) : "hidden";
+  const shareIds = profile ? employeeShareProductIds(profile, productId) : [];
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
@@ -77,6 +79,11 @@ export default function OverviewPage() {
     queryKey: ["summaries", currency, chartPeriods.join("|"), company ? productId : profile?.productIds.join("|")],
     enabled: !!profile,
     queryFn: async () => Promise.all(chartPeriods.map((item) => loadScoped(currency, item, company, productId, profile?.productIds ?? []))),
+  });
+  const shareSummary = useQuery({
+    queryKey: ["employee-shares", currency, period, shareIds.join("|"), "overview"],
+    enabled: summaryScope === "product" && shareIds.length > 0 && !!profile && canAccessOperationsModules(profile.role),
+    queryFn: () => listEmployeeCostLines(currency, period, shareIds),
   });
   const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
@@ -126,6 +133,7 @@ export default function OverviewPage() {
     queryFn: async () => {
       if (!categoryId || !profile) return [];
       if (categoryId === "employee_costs") {
+        if (!canAccessOperationsModules(profile.role)) return [];
         if (canViewSalaries(profile.role) && productId === "all") {
           const [allocations, employees] = await Promise.all([listAllocations(currency, period), listEmployees()]);
           const employeeNames = new Map(employees.map((employee) => [employee.id, employee.name]));
@@ -139,6 +147,7 @@ export default function OverviewPage() {
         return shares.map((line) => ({ label: `${line.name} · ${productName(line.productId)}`, amount: line.amountMinor }));
       }
       if (categoryId === "infrastructure") {
+        if (!canAccessOperationsModules(profile.role)) return [];
         if (company && productId === "all") {
           const items = await listInfrastructure(currency, period);
           return items.filter((item) => item.status === "posted").map((item) => ({ label: item.name, amount: item.amountMinor }));
@@ -326,7 +335,7 @@ export default function OverviewPage() {
       <section className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
           <h2 className="font-semibold">Employee cost summary</h2>
-          {canViewSalaries(profile.role) && company && productId === "all" ? (
+          {summaryScope === "company" ? (
             <dl className="mt-4 grid grid-cols-2 gap-4 text-sm">
               <Stat label="Total employees" value={String(current.employeeCount)} />
               <Stat label="Total employee cost" value={formatMoney(current.totalEmployeeCostMinor, currency)} />
@@ -334,8 +343,21 @@ export default function OverviewPage() {
               <Stat label="Unallocated employee cost" value={formatMoney(current.unallocatedEmployeeCostMinor, currency)} />
               <Stat label="Allocation completion" value={formatBps(current.allocationCompletionBps)} />
             </dl>
+          ) : summaryScope === "product" ? (
+            canAccessOperationsModules(profile.role) ? (
+              shareSummary.isLoading ? <p className="mt-3 text-sm text-[#667085]">Loading allocated employee cost…</p> : shareSummary.error ? <div className="mt-3"><ErrorNote message={errorMessage(shareSummary.error)} /></div> : (
+                <dl className="mt-4 grid grid-cols-2 gap-4 text-sm">
+                  <Stat label="People allocated" value={String(new Set((shareSummary.data ?? []).map((line) => line.employeeId)).size)} />
+                  <Stat label="Allocated employee cost" value={formatMoney((shareSummary.data ?? []).reduce((sum, line) => sum + line.amountMinor, 0), currency)} />
+                </dl>
+              )
+            ) : (
+              <dl className="mt-4 grid grid-cols-2 gap-4 text-sm">
+                <Stat label="Allocated employee cost" value={formatMoney(current.employeeCostMinor, currency)} />
+              </dl>
+            )
           ) : (
-            <p className="mt-3 text-sm leading-6 text-[#667085]">Allocated employee cost in this view is {formatMoney(current.employeeCostMinor, currency)}. Open Employee Costs to see each person's share for this product. Full salaries stay with Admin and HR / Finance.</p>
+            <p className="mt-3 text-sm leading-6 text-[#667085]">Employee cost summary is available to Admin, HR / Finance, and the assigned product team.</p>
           )}
         </div>
         <div className="rounded-2xl border border-[#E6E8EF] bg-white p-5">

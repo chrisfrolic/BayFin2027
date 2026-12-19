@@ -64,8 +64,10 @@ describe("product employee cost access", () => {
       await setDoc(doc(db, "users", "admin"), profile("admin", [], true));
       await setDoc(doc(db, "users", "finance"), profile("hr_finance", [], true));
       await setDoc(doc(db, "users", "engage"), profile("product_manager", ["bayengage"], false));
+      await setDoc(doc(db, "users", "head"), profile("product_head", ["bayengage"], false));
       await setDoc(doc(db, "users", "reviews"), profile("product_manager", ["bayreviews"], false));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", [], true));
+      await setDoc(doc(db, "users", "assigned"), profile("viewer", ["bayengage"], false));
       await setDoc(doc(db, "employees", "emp-01"), {
         employeeCode: "TB-001",
         name: "Asha Raman",
@@ -97,9 +99,24 @@ describe("product employee cost access", () => {
       });
       await setDoc(doc(db, "employee_cost_lines", "emp-01_2026-12_bayengage"), share("bayengage", 250_000));
       await setDoc(doc(db, "employee_cost_lines", "emp-01_2026-12_bayreviews"), share("bayreviews", 250_000));
-      await setDoc(doc(db, "financial_summaries", "USD_2026-12_company"), { scope: "company", productId: null });
-      await setDoc(doc(db, "financial_summaries", "USD_2026-12_bayengage"), { scope: "product", productId: "bayengage" });
-      await setDoc(doc(db, "financial_summaries", "USD_2026-12_bayreviews"), { scope: "product", productId: "bayreviews" });
+      await setDoc(doc(db, "financial_summaries", "USD_2026-12_company"), { scope: "company", productId: null, employeeCostMinor: 500_000, totalEmployeeCostMinor: 500_000 });
+      await setDoc(doc(db, "financial_summaries", "USD_2026-12_bayengage"), { scope: "product", productId: "bayengage", employeeCostMinor: 250_000, allocatedEmployeeCostMinor: 250_000 });
+      await setDoc(doc(db, "financial_summaries", "USD_2026-12_bayreviews"), { scope: "product", productId: "bayreviews", employeeCostMinor: 250_000, allocatedEmployeeCostMinor: 250_000 });
+      await setDoc(doc(db, "revenue", "rev-reviews"), {
+        productId: "bayreviews",
+        categoryId: "subscriptions",
+        amountMinor: 50_000,
+        currency: "USD",
+        transactionDate: "2026-12-05",
+        financialPeriod: "2026-12",
+        description: "Reviews sale",
+        referenceNumber: "",
+        illustrative: false,
+        createdBy: "admin",
+        createdAt: stamp,
+        updatedAt: stamp,
+        status: "posted",
+      });
     });
   });
 
@@ -107,33 +124,43 @@ describe("product employee cost access", () => {
     return env.authenticatedContext(uid).firestore();
   }
 
-  it("lets a product team read only its own cost share", async () => {
-    const own = await assertSucceeds(getDoc(doc(db("engage"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
-    expect(own.data()?.amountMinor).toBe(250_000);
-    expect(own.data()?.monthlyCostMinor).toBeUndefined();
-    expect(own.data()?.percentBps).toBe(5_000);
+  it("lets a product team read only its own product shares and summary", async () => {
+    const ownShare = await assertSucceeds(getDoc(doc(db("engage"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
+    expect(ownShare.data()?.amountMinor).toBe(250_000);
+    expect(ownShare.data()?.percentBps).toBe(5_000);
+    expect(ownShare.data()?.monthlyCostMinor).toBeUndefined();
     await assertFails(getDoc(doc(db("engage"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertFails(getDoc(doc(db("engage"), "employees", "emp-01")));
     await assertFails(getDoc(doc(db("engage"), "employee_allocations", "emp-01_2026-12")));
-
-    const listed = await assertSucceeds(
-      getDocs(query(collection(db("engage"), "employee_cost_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"), where("productId", "==", "bayengage"))),
-    );
-    expect(listed.docs.map((item) => item.data().productId)).toEqual(["bayengage"]);
-    expect(listed.docs.every((item) => item.data().amountMinor === 250_000)).toBe(true);
-
+    const ownShares = await assertSucceeds(getDocs(query(collection(db("engage"), "employee_cost_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"), where("productId", "==", "bayengage"))));
+    expect(ownShares.docs).toHaveLength(1);
     await assertFails(getDocs(query(collection(db("engage"), "employee_cost_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"), where("productId", "==", "bayreviews"))));
-    await assertFails(getDocs(query(collection(db("engage"), "employee_cost_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"))));
+    const engageSummary = await assertSucceeds(getDoc(doc(db("engage"), "financial_summaries", "USD_2026-12_bayengage")));
+    expect(engageSummary.data()?.employeeCostMinor).toBe(250_000);
+    await assertFails(getDoc(doc(db("engage"), "financial_summaries", "USD_2026-12_bayreviews")));
+    await assertFails(getDoc(doc(db("engage"), "financial_summaries", "USD_2026-12_company")));
     await assertFails(getDocs(collection(db("engage"), "employees")));
     await assertFails(getDocs(collection(db("engage"), "employee_allocations")));
+    await assertFails(getDocs(collection(db("engage"), "infrastructure_costs")));
+    await assertFails(getDocs(collection(db("engage"), "infrastructure_lines")));
+    await assertFails(getDocs(collection(db("head"), "employees")));
+    await assertFails(getDocs(collection(db("head"), "employee_allocations")));
+    await assertFails(getDocs(collection(db("head"), "employee_cost_lines")));
+    await assertSucceeds(getDoc(doc(db("head"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
+    await assertFails(getDoc(doc(db("head"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
+    await assertFails(getDocs(collection(db("head"), "infrastructure_costs")));
+    await assertFails(getDocs(collection(db("head"), "infrastructure_lines")));
+    await assertSucceeds(getDoc(doc(db("head"), "financial_summaries", "USD_2026-12_bayengage")));
   });
 
-  it("keeps the other product team on its own shares", async () => {
-    const own = await assertSucceeds(getDoc(doc(db("reviews"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
-    expect(own.data()?.amountMinor).toBe(250_000);
+  it("keeps the other product team on its own product shares and summary", async () => {
+    const ownShare = await assertSucceeds(getDoc(doc(db("reviews"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
+    expect(ownShare.data()?.amountMinor).toBe(250_000);
     await assertFails(getDoc(doc(db("reviews"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
     await assertFails(getDoc(doc(db("reviews"), "financial_summaries", "USD_2026-12_bayengage")));
-    await assertSucceeds(getDoc(doc(db("reviews"), "financial_summaries", "USD_2026-12_bayreviews")));
+    const ownSummary = await assertSucceeds(getDoc(doc(db("reviews"), "financial_summaries", "USD_2026-12_bayreviews")));
+    expect(ownSummary.data()?.employeeCostMinor).toBe(250_000);
+    expect(ownSummary.data()?.totalEmployeeCostMinor).toBeUndefined();
     await assertFails(getDoc(doc(db("reviews"), "financial_summaries", "USD_2026-12_company")));
   });
 
@@ -144,16 +171,28 @@ describe("product employee cost access", () => {
     await assertSucceeds(getDoc(doc(db("admin"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
     await assertSucceeds(getDoc(doc(db("admin"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertSucceeds(getDoc(doc(db("admin"), "financial_summaries", "USD_2026-12_company")));
+    await assertSucceeds(getDocs(collection(db("admin"), "infrastructure_costs")));
+    await assertSucceeds(getDocs(collection(db("admin"), "infrastructure_lines")));
     const financeEmployee = await assertSucceeds(getDoc(doc(db("finance"), "employees", "emp-01")));
     expect(financeEmployee.data()?.monthlyCostMinor).toBe(500_000);
     await assertSucceeds(getDocs(query(collection(db("finance"), "employee_cost_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"))));
+    await assertSucceeds(getDocs(collection(db("finance"), "infrastructure_costs")));
+    await assertSucceeds(getDocs(collection(db("finance"), "infrastructure_lines")));
   });
 
-  it("does not let company-wide viewers read salary documents or shares", async () => {
+  it("lets viewers read assigned product shares without salary documents", async () => {
     await assertSucceeds(getDoc(doc(db("viewer"), "financial_summaries", "USD_2026-12_company")));
     await assertFails(getDoc(doc(db("viewer"), "employees", "emp-01")));
     await assertFails(getDoc(doc(db("viewer"), "employee_allocations", "emp-01_2026-12")));
-    await assertFails(getDoc(doc(db("viewer"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
+    await assertSucceeds(getDoc(doc(db("viewer"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
+    await assertFails(getDocs(collection(db("viewer"), "infrastructure_costs")));
+    await assertFails(getDocs(collection(db("viewer"), "infrastructure_lines")));
+    const assignedShare = await assertSucceeds(getDoc(doc(db("assigned"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
+    expect(assignedShare.data()?.amountMinor).toBe(250_000);
+    expect(assignedShare.data()?.name).toBe("Asha Raman");
+    await assertFails(getDoc(doc(db("assigned"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
+    await assertFails(getDoc(doc(db("assigned"), "employees", "emp-01")));
+    await assertFails(getDocs(collection(db("assigned"), "employee_cost_lines")));
   });
 
   it("blocks product assignment changes, cross-team writes, and salary fields on shares", async () => {
@@ -162,7 +201,246 @@ describe("product employee cost access", () => {
     await assertFails(updateDoc(doc(db("engage"), "users", "engage"), { companyAccess: true }));
     await assertFails(setDoc(doc(db("engage"), "employee_cost_lines", "forged"), share("bayreviews", 250_000)));
     await assertFails(setDoc(doc(db("engage"), "employees", "emp-02"), { name: "Forged" }));
+    await assertFails(setDoc(doc(db("engage"), "revenue", "rev-forged"), { productId: "bayengage", amountMinor: 1000 }));
+    await assertFails(setDoc(doc(db("engage"), "expenses", "exp-forged"), { name: "Forged", amountMinor: 1000 }));
+    const importedRevenue = {
+      productId: "bayengage",
+      categoryId: "subscriptions",
+      amountMinor: 120_000,
+      currency: "USD",
+      transactionDate: "2026-12-05",
+      financialPeriod: "2026-12",
+      description: "Imported subscription",
+      referenceNumber: "INV-1001",
+      illustrative: false,
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    };
+    await assertFails(setDoc(doc(db("viewer"), "revenue", "rev-viewer"), { ...importedRevenue, createdBy: "viewer" }));
+    await assertSucceeds(setDoc(doc(db("engage"), "revenue", "rev-engage"), { ...importedRevenue, createdBy: "engage" }));
+    await assertFails(setDoc(doc(db("engage"), "revenue", "rev-engage-other"), { ...importedRevenue, productId: "bayreviews", createdBy: "engage" }));
+    await assertFails(getDoc(doc(db("engage"), "revenue", "rev-reviews")));
+    await assertFails(setDoc(doc(db("viewer"), "expenses", "exp-viewer"), {
+      name: "Imported tools",
+      categoryId: "software",
+      amountMinor: 25_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: "bayengage",
+      productIds: ["bayengage"],
+      description: "Monthly tools",
+      expenseType: "direct",
+      allocationMethod: "direct",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 25_000 }],
+      allocationTotalMinor: 25_000,
+      lineIds: ["exp-viewer_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "viewer",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    }));
+    await assertSucceeds(setDoc(doc(db("admin"), "revenue", "rev-01"), { ...importedRevenue, createdBy: "admin" }));
+    await assertSucceeds(setDoc(doc(db("admin"), "expenses", "exp-legacy"), {
+      name: "Legacy tools",
+      categoryId: "software",
+      amountMinor: 25_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: "bayengage",
+      productIds: ["bayengage"],
+      description: "Existing record",
+      expenseType: "direct",
+      allocationMethod: "direct",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 25_000 }],
+      allocationTotalMinor: 25_000,
+      lineIds: ["exp-legacy_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "admin",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    }));
+    await assertSucceeds(setDoc(doc(db("admin"), "expenses", "exp-recurring"), {
+      name: "Recurring tools",
+      categoryId: "software",
+      amountMinor: 25_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: "bayengage",
+      productIds: ["bayengage"],
+      description: "Monthly tools",
+      expenseType: "direct",
+      allocationMethod: "direct",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 25_000 }],
+      allocationTotalMinor: 25_000,
+      lineIds: ["exp-recurring_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "admin",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+      costType: "recurring",
+      recurrenceStartMonth: "2026-12",
+      recurrenceEndDate: "",
+      recurrenceStatus: "active",
+      recurringSourceId: "",
+      monthOverride: false,
+    }));
+    await assertSucceeds(setDoc(doc(db("engage"), "expenses", "exp-head-recurring"), {
+      name: "Head tools",
+      categoryId: "software",
+      amountMinor: 12_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: "bayengage",
+      productIds: ["bayengage"],
+      description: "Assigned recurring",
+      expenseType: "direct",
+      allocationMethod: "direct",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 12_000 }],
+      allocationTotalMinor: 12_000,
+      lineIds: ["exp-head-recurring_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "engage",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+      costType: "recurring",
+      recurrenceStartMonth: "2026-12",
+      recurrenceEndDate: "2027-03-31",
+      recurrenceStatus: "active",
+      recurringSourceId: "",
+      monthOverride: false,
+    }));
+    await assertFails(setDoc(doc(db("viewer"), "expenses", "exp-viewer-recurring"), {
+      name: "Viewer tools",
+      categoryId: "software",
+      amountMinor: 12_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: "bayengage",
+      productIds: ["bayengage"],
+      description: "Blocked",
+      expenseType: "direct",
+      allocationMethod: "direct",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 12_000 }],
+      allocationTotalMinor: 12_000,
+      lineIds: ["exp-viewer-recurring_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "viewer",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+      costType: "recurring",
+    }));
+    await assertSucceeds(setDoc(doc(db("engage"), "expenses", "exp-engage"), {
+      name: "Imported tools",
+      categoryId: "software",
+      amountMinor: 25_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: "bayengage",
+      productIds: ["bayengage"],
+      description: "Monthly tools",
+      expenseType: "direct",
+      allocationMethod: "direct",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 25_000 }],
+      allocationTotalMinor: 25_000,
+      lineIds: ["exp-engage_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "engage",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    }));
+    await assertFails(setDoc(doc(db("engage"), "expenses", "exp-shared"), {
+      name: "Shared tools",
+      categoryId: "software",
+      amountMinor: 25_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: null,
+      productIds: ["bayengage", "bayreviews"],
+      description: "Shared",
+      expenseType: "shared",
+      allocationMethod: "equal",
+      allocations: [
+        { productId: "bayengage", percentBps: 5_000, amountMinor: 12_500 },
+        { productId: "bayreviews", percentBps: 5_000, amountMinor: 12_500 },
+      ],
+      allocationTotalMinor: 25_000,
+      lineIds: ["exp-shared_bayengage", "exp-shared_bayreviews"],
+      notes: "",
+      illustrative: false,
+      createdBy: "engage",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    }));
+    await assertSucceeds(setDoc(doc(db("finance"), "expenses", "exp-01"), {
+      name: "Imported tools",
+      categoryId: "software",
+      amountMinor: 25_000,
+      currency: "USD",
+      transactionDate: "2026-12-08",
+      financialPeriod: "2026-12",
+      vendor: "Example Vendor",
+      productId: "bayengage",
+      productIds: ["bayengage"],
+      description: "Monthly tools",
+      expenseType: "direct",
+      allocationMethod: "direct",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 25_000 }],
+      allocationTotalMinor: 25_000,
+      lineIds: ["exp-01_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "finance",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    }));
+    await assertSucceeds(setDoc(doc(db("admin"), "employees", "emp-blank"), {
+      employeeCode: "",
+      name: "Asha Raman",
+      designation: "",
+      team: "Engineering",
+      employmentStatus: "active",
+      joiningDate: "",
+      monthlyCostMinor: 500_000,
+      currency: "USD",
+      illustrative: false,
+      createdAt: stamp,
+      updatedAt: stamp,
+      createdBy: "admin",
+    }));
     await assertFails(setDoc(doc(db("admin"), "employee_cost_lines", "with-salary"), { ...share("bayengage", 250_000), monthlyCostMinor: 500_000 }));
     await assertSucceeds(setDoc(doc(db("admin"), "employee_cost_lines", "emp-01_2026-12_bayengage"), share("bayengage", 250_000)));
+    const adminShares = await assertSucceeds(getDocs(query(collection(db("admin"), "employee_cost_lines"), where("employeeId", "==", "emp-01"))));
+    expect(adminShares.docs).toHaveLength(2);
+    await assertFails(getDocs(query(collection(db("engage"), "employee_cost_lines"), where("employeeId", "==", "emp-01"))));
+    await assertSucceeds(getDocs(query(collection(db("engage"), "employee_cost_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"), where("productId", "==", "bayengage"))));
   });
 });
