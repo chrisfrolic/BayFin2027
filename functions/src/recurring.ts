@@ -1,45 +1,67 @@
 import { getFirestore } from "firebase-admin/firestore";
-import { buildRecurringOccurrence, isRecurringSource, periodsToGenerate, recurringOccurrenceId } from "../../shared/recurring-expenses";
+import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, recurringOccurrenceId } from "../../shared/recurring-expenses";
 import type { ExpenseRecord } from "../../shared/types";
 import { recomputePeriod } from "./recompute";
+
+function occurrencePayload(next: ExpenseRecord): Omit<ExpenseRecord, "id"> {
+  const payload = { ...next };
+  delete (payload as { id?: string }).id;
+  return payload;
+}
+
+function linePayload(next: ExpenseRecord, slice: ExpenseRecord["allocations"][number]) {
+  return {
+    expenseId: next.id,
+    productId: slice.productId,
+    categoryId: next.categoryId,
+    name: next.name,
+    amountMinor: slice.amountMinor,
+    totalAmountMinor: next.amountMinor,
+    currency: next.currency,
+    transactionDate: next.transactionDate,
+    financialPeriod: next.financialPeriod,
+    vendor: next.vendor,
+    description: next.description,
+    illustrative: next.illustrative,
+    status: "posted" as const,
+    costType: "recurring" as const,
+  };
+}
+
+async function writeOccurrence(next: ExpenseRecord, previousLineIds: string[]): Promise<void> {
+  const db = getFirestore();
+  const batch = db.batch();
+  batch.set(db.collection("expenses").doc(next.id), occurrencePayload(next));
+  const nextLineIds = new Set(next.lineIds);
+  for (const lineId of previousLineIds) {
+    if (!nextLineIds.has(lineId)) batch.update(db.collection("expense_lines").doc(lineId), { status: "void" });
+  }
+  for (const slice of next.allocations) {
+    batch.set(db.collection("expense_lines").doc(`${next.id}_${slice.productId}`), linePayload(next, slice));
+  }
+  await batch.commit();
+}
 
 export async function generateRecurringExpenses(throughPeriod: string): Promise<number> {
   const db = getFirestore();
   const snap = await db.collection("expenses").where("costType", "==", "recurring").get();
+  const records = snap.docs.map((item) => ({ id: item.id, ...(item.data() as Omit<ExpenseRecord, "id">) }));
   const now = new Date().toISOString();
   let created = 0;
   const touched = new Set<string>();
-  for (const item of snap.docs) {
-    const source = { id: item.id, ...(item.data() as Omit<ExpenseRecord, "id">) };
-    if (!isRecurringSource(source)) continue;
+  for (const source of records) {
+    if (!isRecurringSource(source) || normalizeRecurrenceStatus(source.recurrenceStatus, "recurring") !== "active") continue;
+    const related = records.filter((item) => isSeriesOccurrence(item, source.id));
     for (const period of periodsToGenerate(source, throughPeriod)) {
+      const posted = related.find((item) => item.financialPeriod === period && item.status === "posted");
+      if (posted) continue;
       const id = recurringOccurrenceId(source.id, period);
-      const existing = await db.collection("expenses").doc(id).get();
-      if (existing.exists) continue;
-      const next = buildRecurringOccurrence(source, period, "system", now);
-      const batch = db.batch();
-      const payload = { ...next };
-      delete (payload as { id?: string }).id;
-      batch.set(db.collection("expenses").doc(id), payload);
-      for (const slice of next.allocations) {
-        batch.set(db.collection("expense_lines").doc(`${id}_${slice.productId}`), {
-          expenseId: id,
-          productId: slice.productId,
-          categoryId: next.categoryId,
-          name: next.name,
-          amountMinor: slice.amountMinor,
-          totalAmountMinor: next.amountMinor,
-          currency: next.currency,
-          transactionDate: next.transactionDate,
-          financialPeriod: next.financialPeriod,
-          vendor: next.vendor,
-          description: next.description,
-          illustrative: next.illustrative,
-          status: "posted",
-          costType: "recurring",
-        });
-      }
-      await batch.commit();
+      const existing = related.find((item) => item.id === id) ?? null;
+      if (existing?.status === "posted" || existing?.monthOverride === true) continue;
+      const next = existing
+        ? occurrenceFromSeries(source, existing, existing.createdBy || "system", now)
+        : buildRecurringOccurrence(source, period, "system", now);
+      await writeOccurrence(next, existing?.lineIds ?? []);
       created += 1;
       touched.add(`${next.currency}|${period}`);
     }

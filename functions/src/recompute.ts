@@ -1,5 +1,5 @@
 import { getFirestore, type Firestore, type WriteBatch } from "firebase-admin/firestore";
-import { buildEmployeeCostLines, commonEmployeeGroupName, employeeCostLineBody } from "../../shared/employee-costs";
+import { buildEmployeeCostLines, commonCostLineDesignation, commonEmployeeGroupName, employeeCostLineBody } from "../../shared/employee-costs";
 import { buildPeriodSummary, productView, summaryDocId, summaryInputFromPlain } from "../../shared/finance";
 
 interface CommonCostDoc {
@@ -99,7 +99,7 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
   });
   for (const common of commons) {
     lineAllocations.push({ id: common.id, employeeId: common.id, allocations: common.allocations ?? [], illustrative: common.illustrative === true });
-    lineEmployees.push({ id: common.id, employeeCode: "", name: commonEmployeeGroupName(common.name), designation: `${common.headcount} employees`, team: "Common", employmentStatus: "active" });
+    lineEmployees.push({ id: common.id, employeeCode: "", name: commonEmployeeGroupName(common.name), designation: commonCostLineDesignation(), team: "Common", employmentStatus: "active" });
   }
   await syncEmployeeCostLines(db, currency, financialPeriod, lineAllocations, lineEmployees);
 }

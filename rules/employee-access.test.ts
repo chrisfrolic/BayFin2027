@@ -481,4 +481,23 @@ describe("product employee cost access", () => {
     await assertSucceeds(getDoc(doc(db("admin"), "common_employee_costs", "team-ops")));
     await assertSucceeds(getDoc(doc(db("admin"), "common_employee_costs", "team-deliverability")));
   });
+
+  it("rejects common headcount on product-readable employee cost shares", async () => {
+    const commonShare = {
+      ...share("bayengage", 60_000),
+      allocationId: "team-ops",
+      employeeId: "team-ops",
+      employeeCode: "",
+      name: "Team Ops",
+      team: "Common",
+      designation: "",
+      percentBps: 3_000,
+    };
+    await assertFails(setDoc(doc(db("finance"), "employee_cost_lines", "team-ops_bayengage"), { ...commonShare, designation: "4 employees" }));
+    await assertSucceeds(setDoc(doc(db("finance"), "employee_cost_lines", "team-ops_bayengage"), commonShare));
+    const visible = await assertSucceeds(getDoc(doc(db("engage"), "employee_cost_lines", "team-ops_bayengage")));
+    expect(visible.data()?.designation).toBe("");
+    expect(visible.data()?.name).toBe("Team Ops");
+    expect(visible.data()?.amountMinor).toBe(60_000);
+  });
 });

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { DollarSign, Percent, PieChart, Receipt, Scale, Server, Users } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
+import { visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { formatBps, formatMoney, percentChangeBps } from "@shared/money";
 import { periodLabel, periodsEnding, previousPeriod } from "@shared/periods";
 import { DonutChart, MarginChart, RevenueBars, TrendChart } from "@/components/charts";
@@ -9,9 +10,9 @@ import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { categoryLabel, EMPLOYMENT_LABEL } from "@/lib/labels";
-import { canViewProductEmployeeShares, hasCompanyAccess } from "@/lib/permissions";
+import { canViewCommonHeadcount, canViewProductEmployeeShares, hasCompanyAccess } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
-import { getSummary, listCategories, listEmployeeCostLines, listProducts } from "@/services/api";
+import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listProducts } from "@/services/api";
 
 export default function WorkspacePage() {
   const { profile } = useAuth();
@@ -42,6 +43,16 @@ export default function WorkspacePage() {
     enabled: sharesEnabled,
     queryFn: () => listEmployeeCostLines(currency, period, shareIds),
   });
+  const showCommonHeadcount = profile ? canViewCommonHeadcount(profile.role) : false;
+  const commons = useQuery({
+    queryKey: ["common-employees", currency, period],
+    enabled: sharesEnabled && showCommonHeadcount,
+    queryFn: () => listCommonEmployeeCosts(currency, period),
+  });
+  const commonHeadcountById = useMemo(
+    () => new Map((commons.data ?? []).map((team) => [team.id, team.headcount])),
+    [commons.data],
+  );
 
   if (!profile) return null;
   if (products.isLoading) return <LoadingBlock />;
@@ -113,7 +124,7 @@ export default function WorkspacePage() {
                     {allocated.map((line) => (
                       <tr key={line.id} className="border-b border-[#F2F4F7]">
                         <td className="px-2 py-2 font-medium">{line.name}</td>
-                        <td className="px-2 py-2">{line.designation || "—"}</td>
+                        <td className="px-2 py-2">{visibleEmployeeCostDesignation(line, showCommonHeadcount, commonHeadcountById) || "—"}</td>
                         <td className="px-2 py-2">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
                         <td className="px-2 py-2 text-right tabular-nums">{formatMoney(line.amountMinor, currency)}</td>
                         <td className="px-2 py-2 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>

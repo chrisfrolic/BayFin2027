@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { formatBps, formatMoney } from "@shared/money";
 import { periodLabel, periodsBetween } from "@shared/periods";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { categoryLabel } from "@/lib/labels";
-import { canAccessOperationsModules, employeeShareProductIds, hasCompanyAccess, salaryRegisterVisible } from "@/lib/permissions";
+import { canAccessOperationsModules, canViewCommonHeadcount, employeeShareProductIds, hasCompanyAccess, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
 
@@ -140,12 +141,16 @@ export default function ReportsPage() {
       }
       const shareIds = employeeShareProductIds(profile, productId);
       const shares = await Promise.all(periods.map((item) => listEmployeeCostLines(currency, item, shareIds)));
+      const showCommonHeadcount = canViewCommonHeadcount(profile.role);
+      const commonHeadcountById = showCommonHeadcount
+        ? new Map((await Promise.all(periods.map((item) => listCommonEmployeeCosts(currency, item)))).flat().map((team) => [team.id, team.headcount]))
+        : undefined;
       return shares.flat().map((line) => ({
         Period: line.financialPeriod,
         Product: productName(line.productId),
         "Employee ID": line.employeeCode,
         Name: line.name,
-        Designation: line.designation,
+        Designation: visibleEmployeeCostDesignation(line, showCommonHeadcount, commonHeadcountById),
         Status: line.employmentStatus,
         "Allocated cost": majorUnits(line.amountMinor),
         "Allocated share": Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "",

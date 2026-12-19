@@ -32,6 +32,11 @@ export function canViewSalaries(role: Role): boolean {
   return role === "admin" || role === "hr_finance";
 }
 
+/** Common team headcount stays with Admin and HR / Finance. */
+export function canViewCommonHeadcount(role: Role | string): boolean {
+  return canViewSalaries(normalizeRole(role));
+}
+
 export function canManageAssignedEmployees(profile: UserProfile): boolean {
   return canViewSalaries(profile.role);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UserProfile } from "@shared/types";
-import { canAccessEmployeeCosts, canAccessOperationsModules, canViewProductEmployeeShares, canWriteAssignedFinancials, employeeCostSummaryScope, employeeShareProductIds, ownsAssignedProducts } from "./permissions";
+import { canAccessEmployeeCosts, canAccessOperationsModules, canViewCommonHeadcount, canViewProductEmployeeShares, canWriteAssignedFinancials, employeeCostSummaryScope, employeeShareProductIds, ownsAssignedProducts } from "./permissions";
 import { normalizeRole } from "@shared/types";
 
 function profile(role: UserProfile["role"], productIds: string[], companyAccess = false): UserProfile {
@@ -51,6 +51,14 @@ describe("employee cost summary scope", () => {
     expect(canAccessOperationsModules("hr_finance")).toBe(true);
     expect(canAccessOperationsModules("product_head")).toBe(false);
     expect(canAccessOperationsModules("viewer")).toBe(false);
+  });
+
+  it("shows Common team headcount only to Admin and HR / Finance", () => {
+    expect(canViewCommonHeadcount("admin")).toBe(true);
+    expect(canViewCommonHeadcount("hr_finance")).toBe(true);
+    expect(canViewCommonHeadcount("product_head")).toBe(false);
+    expect(canViewCommonHeadcount("product_manager")).toBe(false);
+    expect(canViewCommonHeadcount("viewer")).toBe(false);
   });
 
   it("lets every role open Employee Costs", () => {

@@ -407,6 +407,7 @@ service cloud.firestore {
         && request.resource.data.percentBps <= 10000
         && flagOk()
         && statusOk()
+        && (request.resource.data.team != "Common" || request.resource.data.designation == "")
         && request.resource.data.keys().hasOnly(["allocationId", "employeeId", "productId", "employeeCode", "name", "designation", "team", "employmentStatus", "financialPeriod", "currency", "amountMinor", "percentBps", "illustrative", "status"]);
     }
     function validInfrastructure() {

@@ -59,10 +59,11 @@ export default function ExpensesPage() {
   const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
-  const expenses = useQuery({ queryKey: ["expenses", currency, period], enabled: !!profile && (company || productHead), queryFn: () => listExpenses(currency, period) });
+  const usingParents = company && productId === "all";
+  const expenses = useQuery({ queryKey: ["expenses", currency, period], enabled: !!profile && (usingParents || productHead), queryFn: () => listExpenses(currency, period) });
   const lines = useQuery({
     queryKey: ["expense-lines", currency, period, productId, profile?.productIds.join("|")],
-    enabled: !!profile && !(company && productId === "all"),
+    enabled: !!profile && !usingParents,
     queryFn: () => listExpenseLines(currency, period, productId === "all" ? profile?.productIds ?? [] : [productId]),
   });
   const form = useForm({ resolver: zodResolver(schema), defaultValues: { expenseType: "direct" as ExpenseType, costType: "one_time" as CostType, currency, financialPeriod: period, name: "", categoryId: "", amount: "", transactionDate: "", vendor: "", description: "", notes: "", recurrenceStartMonth: period, recurrenceEndDate: "", recurrenceStatus: "active" as RecurrenceStatus, applyScope: "month" as const } });
@@ -74,7 +75,6 @@ export default function ExpensesPage() {
   const weights = (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }));
   const categoryName = (id: string) => categories.data?.find((category) => category.id === id)?.name ?? id;
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
-  const usingParents = company && productId === "all";
   const tableRows = useMemo(() => {
     const query = search.toLowerCase();
     if (usingParents || productHead) {
@@ -89,7 +89,7 @@ export default function ExpensesPage() {
         expenseType: "direct" as const,
         allocationMethod: "direct" as const,
         allocationTotalMinor: record.amountMinor,
-        productIds: [record.productId],
+        productIds: record.productId ? [record.productId] : [],
         createdBy: "",
         createdAt: "",
         updatedAt: "",
@@ -105,7 +105,7 @@ export default function ExpensesPage() {
       expenseType: "direct" as const,
       allocationMethod: "direct" as const,
       allocationTotalMinor: record.amountMinor,
-      productIds: [record.productId],
+      productIds: record.productId ? [record.productId] : [],
       createdBy: "",
       createdAt: "",
       updatedAt: "",
@@ -281,8 +281,11 @@ export default function ExpensesPage() {
   }
 
   if (!profile) return null;
-  if ((usingParents || productHead ? expenses.isLoading || (productHead && lines.isLoading) : lines.isLoading)) return <LoadingBlock />;
+  if ((usingParents || productHead ? expenses.isLoading || (productHead && lines.isLoading) : lines.isLoading)) return <LoadingBlock label="Loading expenses…" />;
   if (expenses.error || lines.error) return <ErrorNote message={errorMessage(expenses.error ?? lines.error)} />;
+  if (!usingParents && !productHead && (profile.productIds.length === 0) && productId === "all") {
+    return <EmptyState title="No assigned products" body="Expenses appear here after products are assigned to this account." />;
+  }
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
   const payrollWarning = /employee/i.test(categoryName(watchedCategory));
 
@@ -324,11 +327,11 @@ export default function ExpensesPage() {
                   <td className="px-3 py-3">{record.name}</td>
                   <td className="px-3 py-3">{categoryName(record.categoryId)}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
-                  <td className="px-3 py-3">{record.productIds.length > 0 ? record.productIds.map(productName).join(", ") : "Unallocated"}</td>
+                  <td className="px-3 py-3">{(record.productIds ?? []).length > 0 ? record.productIds.map(productName).join(", ") : "Unallocated"}</td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
                   <td className="px-3 py-3">{COST_TYPE_LABEL[normalizeCostType(record.costType)]}{normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && record.recurrenceStatus ? ` · ${RECURRENCE_STATUS_LABEL[normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") || "active"]}` : ""}</td>
                   <td className="px-3 py-3 text-right">
-                    {writable && (usingParents || productHead) && "lineIds" in record && record.lineIds.length > 0 ? (
+                    {writable && (usingParents || productHead) && "lineIds" in record && (record.lineIds ?? []).length > 0 ? (
                       <>
                         <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record as ExpenseRecord)}>Edit</button>
                         {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") === "active" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "paused")}>Pause</button> : null}

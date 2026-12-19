@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { prepareAllocation } from "./finance";
-import { allocationSliceForProduct, buildEmployeeCostLines, commonEmployeeGroupName, commonEmployeeTeamId, employeeAllocatedToProduct, employeeCostLineBody } from "./employee-costs";
+import { allocationSliceForProduct, buildEmployeeCostLines, commonCostLineDesignation, commonEmployeeGroupName, commonEmployeeTeamId, employeeAllocatedToProduct, employeeCostLineBody, visibleEmployeeCostDesignation } from "./employee-costs";
 import type { EmployeeAllocation } from "./types";
 
 const employee = {
@@ -101,5 +101,13 @@ describe("employee cost shares", () => {
   it("keeps a stable common team id across months", () => {
     expect(commonEmployeeTeamId({ id: "USD_2026-12" })).toBe("USD_2026-12");
     expect(commonEmployeeTeamId({ id: "team-ops-jan", teamId: "team-ops" })).toBe("team-ops");
+  });
+
+  it("hides common headcount from product-readable share lines", () => {
+    const line = { team: "Common", designation: "4 employees", employeeId: "team-ops" };
+    expect(commonCostLineDesignation()).toBe("");
+    expect(visibleEmployeeCostDesignation(line, false)).toBe("");
+    expect(visibleEmployeeCostDesignation(line, true, new Map([["team-ops", 4]]))).toBe("4 employees");
+    expect(visibleEmployeeCostDesignation({ team: "Engineering", designation: "Engineer", employeeId: "emp-01" }, false)).toBe("Engineer");
   });
 });

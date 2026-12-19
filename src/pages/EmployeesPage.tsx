@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { formatBps, formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
 import { currentPeriod } from "@shared/periods";
-import { allocationSliceForProduct, commonEmployeeGroupName, employeeAllocatedToProduct } from "@shared/employee-costs";
+import { allocationSliceForProduct, commonEmployeeGroupName, employeeAllocatedToProduct, visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { findExistingImportMatch, parseEmployeeImportRows } from "@shared/employee-import";
 import { CURRENCIES, EMPLOYMENT_STATUSES, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type UserProfile } from "@shared/types";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
@@ -17,7 +17,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { EMPLOYMENT_LABEL } from "@/lib/labels";
-import { canManageAssignedEmployees, canViewSalaries, employeeShareProductIds, isProductHead, salaryRegisterVisible } from "@/lib/permissions";
+import { canManageAssignedEmployees, canViewCommonHeadcount, canViewSalaries, employeeShareProductIds, isProductHead, salaryRegisterVisible } from "@/lib/permissions";
 import { readImportRows } from "@/lib/import-file";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { carryForwardAllocations, getSummary, listAllocations, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listProducts, newId, saveAllocation, saveCommonEmployeeCost, saveEmployee } from "@/services/api";
@@ -553,14 +553,17 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
     enabled: productIds.length > 0,
   });
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
-  const filtered = (lines.data ?? []).filter((line) => `${line.name} ${line.employeeCode} ${line.designation} ${productName(line.productId)}`.toLowerCase().includes(search.toLowerCase()));
+  const filtered = (lines.data ?? []).filter((line) => {
+    const designation = visibleEmployeeCostDesignation(line, canViewCommonHeadcount(profile.role));
+    return `${line.name} ${line.employeeCode} ${designation} ${productName(line.productId)}`.toLowerCase().includes(search.toLowerCase());
+  });
   const visible = filtered.slice(page * 25, page * 25 + 25);
   const people = new Set((lines.data ?? []).map((line) => line.employeeId)).size;
   const allocatedAll = (lines.data ?? []).reduce((sum, line) => sum + line.amountMinor, 0);
   const exportRows = filtered.map((line) => ({
     "Employee ID": line.employeeCode,
     Name: line.name,
-    Designation: line.designation,
+    Designation: visibleEmployeeCostDesignation(line, canViewCommonHeadcount(profile.role)),
     Product: productName(line.productId),
     Status: line.employmentStatus,
     "Allocated cost": majorUnits(line.amountMinor),
@@ -599,7 +602,7 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
                 <tr key={line.id} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3">{line.employeeCode}</td>
                   <td className="px-3 py-3 font-medium">{line.name}</td>
-                  <td className="px-3 py-3">{line.team === "Common" ? "—" : line.designation}</td>
+                  <td className="px-3 py-3">{visibleEmployeeCostDesignation(line, canViewCommonHeadcount(profile.role)) || "—"}</td>
                   <td className="px-3 py-3">{productName(line.productId)}</td>
                   <td className="px-3 py-3">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{formatMoney(line.amountMinor, line.currency)}</td>

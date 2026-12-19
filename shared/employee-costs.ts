@@ -36,6 +36,38 @@ export function commonEmployeeTeamId(record: { id: string; teamId?: string | nul
   return teamId.length > 0 ? teamId : record.id;
 }
 
+const COMMON_HEADCOUNT_DESIGNATION = /^\d+\s+employees?$/i;
+
+export function isCommonEmployeeCostLine(line: { team?: string | null }): boolean {
+  return (line.team ?? "") === "Common";
+}
+
+export function commonHeadcountDesignation(headcount: number): string {
+  return `${headcount} employees`;
+}
+
+/** Product-readable Common share lines must not carry headcount in designation. */
+export function commonCostLineDesignation(): string {
+  return "";
+}
+
+/**
+ * Common headcount is visible only to Admin and HR / Finance.
+ * Product Heads and Viewers always get an empty Common designation, even if older share lines still store it.
+ */
+export function visibleEmployeeCostDesignation(
+  line: { team: string; designation: string; employeeId: string },
+  canViewCommonHeadcount: boolean,
+  commonHeadcountById?: ReadonlyMap<string, number>,
+): string {
+  if (!isCommonEmployeeCostLine(line)) return line.designation;
+  if (!canViewCommonHeadcount) return "";
+  const counted = commonHeadcountById?.get(line.employeeId);
+  if (typeof counted === "number" && counted > 0) return commonHeadcountDesignation(counted);
+  if (COMMON_HEADCOUNT_DESIGNATION.test(line.designation.trim())) return line.designation.trim();
+  return "";
+}
+
 /**
  * One document per product share. Each document carries that product's amount and
  * its own percentage only, never the employee monthly total or another product's share.
