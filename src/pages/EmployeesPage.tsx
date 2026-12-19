@@ -8,7 +8,7 @@ import * as XLSX from "xlsx";
 import { z } from "zod";
 import { formatBps, formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
 import { currentPeriod } from "@shared/periods";
-import { CURRENCIES, EMPLOYMENT_STATUSES, type Employee, type EmployeeAllocation } from "@shared/types";
+import { CURRENCIES, EMPLOYMENT_STATUSES, type Employee, type EmployeeAllocation, type UserProfile } from "@shared/types";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -17,15 +17,15 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { EMPLOYMENT_LABEL } from "@/lib/labels";
-import { canViewSalaries, canWriteFinancials } from "@/lib/permissions";
+import { canViewSalaries, canWriteFinancials, employeeShareProductIds } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { carryForwardAllocations, getSummary, listAllocations, listEmployees, listProducts, newId, saveAllocation, saveEmployee } from "@/services/api";
+import { carryForwardAllocations, getSummary, listAllocations, listEmployeeCostLines, listEmployees, listProducts, newId, saveAllocation, saveEmployee } from "@/services/api";
 
 const schema = z.object({
-  employeeCode: z.string().trim().min(2, "Enter an employee ID.").max(20),
+  employeeCode: z.string().trim().max(20),
   name: z.string().trim().min(2, "Enter a name.").max(80),
-  designation: z.string().trim().min(2, "Enter a designation.").max(80),
-  team: z.string().trim().min(2, "Enter a team.").max(80),
+  designation: z.string().trim().max(80),
+  team: z.string().trim().min(2, "Select a product.").max(80),
   employmentStatus: z.enum(EMPLOYMENT_STATUSES),
   joiningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a joining date."),
   monthlyCost: z.string().min(1, "Enter the monthly cost."),
@@ -34,7 +34,7 @@ const schema = z.object({
 
 export default function EmployeesPage() {
   const { profile } = useAuth();
-  const { currency, period } = useFilters();
+  const { currency, period, productId } = useFilters();
   const client = useQueryClient();
   const allowed = profile ? canViewSalaries(profile.role) : false;
   const writable = profile ? canWriteFinancials(profile.role) : false;
@@ -54,14 +54,16 @@ export default function EmployeesPage() {
   const filtered = (employees.data ?? []).filter((employee) => `${employee.name} ${employee.employeeCode} ${employee.team}`.toLowerCase().includes(search.toLowerCase()));
   const visible = filtered.slice(page * 25, page * 25 + 25);
   const weights = (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }));
+  const productChoices = (products.data ?? []).filter((product) => !product.archived).sort((a, b) => a.name.localeCompare(b.name));
 
   function start(employee?: Employee) {
     setEditing(employee ?? null);
+    const selected = productChoices.find((product) => product.id === productId);
     form.reset({
       employeeCode: employee?.employeeCode ?? "",
       name: employee?.name ?? "",
       designation: employee?.designation ?? "",
-      team: employee?.team ?? "",
+      team: employee?.team || selected?.name || "",
       employmentStatus: employee?.employmentStatus ?? "active",
       joiningDate: employee?.joiningDate ?? new Date().toISOString().slice(0, 10),
       monthlyCost: employee ? minorToInput(employee.monthlyCostMinor) : "",
@@ -203,14 +205,14 @@ export default function EmployeesPage() {
     "Employee ID": employee.employeeCode,
     Name: employee.name,
     Designation: employee.designation,
-    Team: employee.team,
+    Product: employee.team,
     Status: employee.employmentStatus,
     "Monthly cost": majorUnits(employee.monthlyCostMinor),
     Currency: employee.currency,
   })), [employees.data]);
 
   if (!profile) return null;
-  if (!allowed) return <EmptyState title="Employee costs are restricted" body="Individual salary and payroll records are available to Admin and HR / Finance. Product workspaces still show allocated employee cost totals." />;
+  if (!allowed) return <ProductEmployeeCosts profile={profile} />;
   if (employees.isLoading) return <LoadingBlock />;
   if (employees.error) return <ErrorNote message={errorMessage(employees.error)} />;
   const companySummary = summary.data;
@@ -243,7 +245,7 @@ export default function EmployeesPage() {
       <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
         <table className="w-full min-w-[860px] text-sm">
           <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-            <tr>{["ID", "Name", "Designation", "Team", "Status", "Monthly cost", period, ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+            <tr>{["ID", "Name", "Designation", "Product", "Status", "Monthly cost", period, ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
           </thead>
           <tbody>
             {visible.map((employee) => {
@@ -275,7 +277,13 @@ export default function EmployeesPage() {
             <Field label="Employee ID" error={form.formState.errors.employeeCode?.message}><input className={controlClass} {...form.register("employeeCode")} /></Field>
             <Field label="Name" error={form.formState.errors.name?.message}><input className={controlClass} {...form.register("name")} /></Field>
             <Field label="Designation" error={form.formState.errors.designation?.message}><input className={controlClass} {...form.register("designation")} /></Field>
-            <Field label="Team" error={form.formState.errors.team?.message}><input className={controlClass} {...form.register("team")} /></Field>
+            <Field label="Product" error={form.formState.errors.team?.message}>
+              <select className={controlClass} {...form.register("team")}>
+                <option value="">Select a product</option>
+                {productChoices.map((product) => <option key={product.id} value={product.name}>{product.name}</option>)}
+                {editing?.team && !productChoices.some((product) => product.name === editing.team) ? <option value={editing.team}>{editing.team}</option> : null}
+              </select>
+            </Field>
             <Field label="Status"><select className={controlClass} {...form.register("employmentStatus")}>{EMPLOYMENT_STATUSES.map((status) => <option key={status} value={status}>{EMPLOYMENT_LABEL[status]}</option>)}</select></Field>
             <Field label="Joining date" error={form.formState.errors.joiningDate?.message}><input type="date" className={controlClass} {...form.register("joiningDate")} /></Field>
             <Field label="Monthly cost" error={form.formState.errors.monthlyCost?.message}><input className={controlClass} {...form.register("monthlyCost")} /></Field>
@@ -297,6 +305,76 @@ export default function EmployeesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
+  const { currency, period, productId } = useFilters();
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const productIds = employeeShareProductIds(profile, productId);
+  const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
+  const lines = useQuery({
+    queryKey: ["employee-shares", currency, period, productIds.join("|")],
+    queryFn: () => listEmployeeCostLines(currency, period, productIds),
+    enabled: productIds.length > 0,
+  });
+  const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
+  const filtered = (lines.data ?? []).filter((line) => `${line.name} ${line.employeeCode} ${line.designation} ${productName(line.productId)}`.toLowerCase().includes(search.toLowerCase()));
+  const visible = filtered.slice(page * 25, page * 25 + 25);
+  const allocated = filtered.reduce((sum, line) => sum + line.amountMinor, 0);
+  const exportRows = filtered.map((line) => ({
+    "Employee ID": line.employeeCode,
+    Name: line.name,
+    Designation: line.designation,
+    Product: productName(line.productId),
+    Status: line.employmentStatus,
+    "Allocated cost": majorUnits(line.amountMinor),
+    "Allocated share": Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "",
+    Currency: line.currency,
+  }));
+
+  if (profile.productIds.length === 0) {
+    return <EmptyState title="Employee costs are restricted" body="Your account is not assigned to a product. Admin and HR / Finance can open the full payroll register." />;
+  }
+  if (lines.isLoading) return <LoadingBlock />;
+  if (lines.error) return <ErrorNote message={errorMessage(lines.error)} />;
+
+  return (
+    <div className="space-y-4">
+      <section className="grid gap-3 sm:grid-cols-2">
+        <Mini label="People allocated to your products" value={String(new Set(filtered.map((line) => line.employeeId)).size)} />
+        <Mini label="Allocated cost" value={formatMoney(allocated, currency)} />
+      </section>
+      <p className="text-sm text-[#667085]">Each amount is the share allocated to your product for {period}. Other products' shares and full salaries are not included.</p>
+      <div className="flex flex-wrap gap-2">
+        <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search employees" className={`${controlClass} max-w-xs`} />
+        <Button variant="secondary" onClick={() => exportCsv(`bayiq-employee-shares-${period}.csv`, exportRows)}>Export Excel-ready CSV</Button>
+      </div>
+      {filtered.length === 0 ? <EmptyState title="No allocated employees" body="Nobody has a cost share for your products in this month." /> : (
+        <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
+          <table className="w-full min-w-[720px] text-sm">
+            <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
+              <tr>{["ID", "Name", "Designation", "Product", "Status", "Allocated cost", "Share"].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+            </thead>
+            <tbody>
+              {visible.map((line) => (
+                <tr key={line.id} className="border-b border-[#F2F4F7]">
+                  <td className="px-3 py-3">{line.employeeCode}</td>
+                  <td className="px-3 py-3 font-medium">{line.name}</td>
+                  <td className="px-3 py-3">{line.designation}</td>
+                  <td className="px-3 py-3">{productName(line.productId)}</td>
+                  <td className="px-3 py-3">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(line.amountMinor, line.currency)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Pagination page={page} pageCount={Math.max(1, Math.ceil(filtered.length / 25))} total={filtered.length} onPage={setPage} />
     </div>
   );
 }

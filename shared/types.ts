@@ -134,6 +134,25 @@ export interface EmployeeAllocation {
   createdBy: string;
 }
 
+/** Product-scoped share of an employee cost. Does not include the employee's total salary. */
+export interface EmployeeCostLine {
+  id: string;
+  allocationId: string;
+  employeeId: string;
+  productId: string;
+  employeeCode: string;
+  name: string;
+  designation: string;
+  team: string;
+  employmentStatus: EmploymentStatus;
+  financialPeriod: string;
+  currency: string;
+  amountMinor: number;
+  percentBps: number;
+  illustrative: boolean;
+  status: RecordStatus;
+}
+
 export interface InfrastructureCost {
   id: string;
   name: string;

@@ -9,6 +9,7 @@ rules_version = '2';
 // expense_lines/{id}: expenseId, productId, categoryId, name, amountMinor, totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
 // employees/{id}: employeeCode, name, designation, team, employmentStatus, joiningDate, monthlyCostMinor, currency, illustrative, createdAt, updatedAt, createdBy
 // employee_allocations/{id}: employeeId, financialPeriod, currency, monthlyCostMinor, allocations, allocationTotalMinor, illustrative, createdAt, updatedAt, createdBy
+// employee_cost_lines/{id}: allocationId, employeeId, productId, employeeCode, name, designation, team, employmentStatus, financialPeriod, currency, amountMinor (this product's share only), percentBps (this product's share only), illustrative, status
 // infrastructure_costs/{id}: name, infraCategory, amountMinor, currency, transactionDate, financialPeriod, vendor, description, allocationMethod, allocations, allocationTotalMinor, productIds, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status
 // infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor, totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
 // expense_categories/{id} and revenue_categories/{id}: name, slug, sortOrder, active, createdAt
@@ -42,6 +43,9 @@ service cloud.firestore {
     }
     function canReadProduct(productId) {
       return companyAccess() || (hasProfile() && productId is string && productId in userData().productIds);
+    }
+    function canReadEmployeeShare(productId) {
+      return isAdminOrFinance() || (hasProfile() && productId is string && productId in userData().productIds);
     }
     function text(field, min, max) {
       return request.resource.data[field] is string
@@ -184,9 +188,9 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(["expenseId", "productId", "categoryId", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status"]);
     }
     function validEmployee() {
-      return text("employeeCode", 2, 20)
+      return text("employeeCode", 0, 20)
         && text("name", 2, 80)
-        && text("designation", 2, 80)
+        && text("designation", 0, 80)
         && text("team", 2, 80)
         && request.resource.data.employmentStatus in ["active", "inactive"]
         && dateOk("joiningDate")
@@ -208,6 +212,25 @@ service cloud.firestore {
         && stampOk()
         && actorOk()
         && request.resource.data.keys().hasOnly(["employeeId", "financialPeriod", "currency", "monthlyCostMinor", "allocations", "allocationTotalMinor", "illustrative", "createdAt", "updatedAt", "createdBy"]);
+    }
+    function validEmployeeCostLine() {
+      return text("allocationId", 1, 160)
+        && text("employeeId", 1, 128)
+        && text("productId", 1, 128)
+        && text("employeeCode", 0, 20)
+        && text("name", 2, 80)
+        && text("designation", 0, 80)
+        && text("team", 0, 80)
+        && request.resource.data.employmentStatus in ["active", "inactive"]
+        && periodOk()
+        && currencyOk()
+        && nonNegativeMoney("amountMinor")
+        && request.resource.data.percentBps is int
+        && request.resource.data.percentBps >= 0
+        && request.resource.data.percentBps <= 10000
+        && flagOk()
+        && statusOk()
+        && request.resource.data.keys().hasOnly(["allocationId", "employeeId", "productId", "employeeCode", "name", "designation", "team", "employmentStatus", "financialPeriod", "currency", "amountMinor", "percentBps", "illustrative", "status"]);
     }
     function validInfrastructure() {
       return text("name", 2, 120)
@@ -355,6 +378,17 @@ service cloud.firestore {
       allow create: if isAdminOrFinance() && validAllocation() && request.resource.data.createdBy == request.auth.uid;
       allow update: if isAdminOrFinance() && validAllocation() && unchangedIdentity();
       allow delete: if isAdmin();
+    }
+
+    match /employee_cost_lines/{id} {
+      allow read: if canReadEmployeeShare(resource.data.productId);
+      allow create: if isAdminOrFinance() && validEmployeeCostLine();
+      allow update: if isAdminOrFinance()
+        && validEmployeeCostLine()
+        && request.resource.data.allocationId == resource.data.allocationId
+        && request.resource.data.employeeId == resource.data.employeeId
+        && request.resource.data.productId == resource.data.productId;
+      allow delete: if isAdminOrFinance();
     }
 
     match /financial_summaries/{id} {

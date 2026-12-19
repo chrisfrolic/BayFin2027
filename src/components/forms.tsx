@@ -61,10 +61,12 @@ export function rowsToAllocation(input: {
       rows: rows.map((row) => ({ productId: row.productId, amountMinor: parseMoneyToMinor(row.amount || "0") })),
     });
   }
+  const percentageRows = rows.filter((row) => row.percent.trim() !== "");
+  if (percentageRows.length === 0) throw new FinanceInputError("Enter allocation percentages with up to 2 decimals.");
   return prepareAllocation({
     amountMinor: input.amountMinor,
     method: "percentage",
-    rows: rows.map((row) => ({ productId: row.productId, percentBps: percentToBps(row.percent) })),
+    rows: percentageRows.map((row) => ({ productId: row.productId, percentBps: percentToBps(row.percent) })),
   });
 }
 

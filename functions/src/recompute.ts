@@ -1,4 +1,5 @@
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, type Firestore, type WriteBatch } from "firebase-admin/firestore";
+import { buildEmployeeCostLines, employeeCostLineBody } from "../../shared/employee-costs";
 import { buildPeriodSummary, productView, summaryDocId, summaryInputFromPlain } from "../../shared/finance";
 
 export async function recomputePeriod(currency: string, financialPeriod: string): Promise<void> {
@@ -65,4 +66,65 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
     });
   }
   await batch.commit();
+  await syncEmployeeCostLines(db, currency, financialPeriod, allocations.docs.map((item) => {
+    const data = item.data() as { employeeId: string; allocations: { productId: string; amountMinor: number; percentBps?: number }[]; illustrative?: boolean };
+    return { id: item.id, employeeId: data.employeeId, allocations: data.allocations ?? [], illustrative: data.illustrative === true };
+  }), employees.docs.map((item) => {
+    const data = item.data() as { employeeCode?: string; name?: string; designation?: string; team?: string; employmentStatus: "active" | "inactive" };
+    return {
+      id: item.id,
+      employeeCode: data.employeeCode ?? "",
+      name: data.name ?? "",
+      designation: data.designation ?? "",
+      team: data.team ?? "",
+      employmentStatus: data.employmentStatus,
+    };
+  }));
+}
+
+async function syncEmployeeCostLines(
+  db: Firestore,
+  currency: string,
+  financialPeriod: string,
+  allocations: { id: string; employeeId: string; allocations: { productId: string; amountMinor: number; percentBps?: number }[]; illustrative: boolean }[],
+  employees: { id: string; employeeCode: string; name: string; designation: string; team: string; employmentStatus: "active" | "inactive" }[],
+): Promise<void> {
+  const people = new Map(employees.map((employee) => [employee.id, employee]));
+  const desired = new Map<string, Record<string, unknown>>();
+  for (const allocation of allocations) {
+    const employee = people.get(allocation.employeeId);
+    if (!employee || employee.name.trim().length < 2) continue;
+    for (const line of buildEmployeeCostLines({
+      allocationId: allocation.id,
+      employee,
+      financialPeriod,
+      currency,
+      allocations: allocation.allocations,
+      illustrative: allocation.illustrative,
+      status: "posted",
+    })) {
+      desired.set(line.id, employeeCostLineBody(line));
+    }
+  }
+  const existing = await db.collection("employee_cost_lines").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get();
+  let batch: WriteBatch = db.batch();
+  let count = 0;
+  const flush = async () => {
+    if (count === 0) return;
+    await batch.commit();
+    batch = db.batch();
+    count = 0;
+  };
+  for (const [id, data] of desired) {
+    batch.set(db.collection("employee_cost_lines").doc(id), data);
+    count += 1;
+    if (count === 400) await flush();
+  }
+  for (const item of existing.docs) {
+    if (desired.has(item.id)) continue;
+    batch.delete(item.ref);
+    count += 1;
+    if (count === 400) await flush();
+  }
+  await flush();
 }

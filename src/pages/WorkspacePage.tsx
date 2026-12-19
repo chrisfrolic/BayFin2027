@@ -9,9 +9,9 @@ import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { categoryLabel } from "@/lib/labels";
-import { hasCompanyAccess } from "@/lib/permissions";
+import { canViewSalaries, hasCompanyAccess } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
-import { getSummary, listCategories, listProducts } from "@/services/api";
+import { getSummary, listCategories, listEmployeeCostLines, listProducts } from "@/services/api";
 
 export default function WorkspacePage() {
   const { profile } = useAuth();
@@ -35,6 +35,12 @@ export default function WorkspacePage() {
     queryFn: () => Promise.all(periods.map((item) => getSummary(currency, item, selected ?? null))),
   });
   const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
+  const sharesEnabled = !!profile && !!selected && (canViewSalaries(profile.role) || profile.productIds.includes(selected));
+  const shares = useQuery({
+    queryKey: ["employee-shares", currency, period, selected],
+    enabled: sharesEnabled,
+    queryFn: () => listEmployeeCostLines(currency, period, selected ? [selected] : []),
+  });
 
   if (!profile) return null;
   if (products.isLoading) return <LoadingBlock />;
@@ -81,6 +87,32 @@ export default function WorkspacePage() {
         </Panel>
         <Panel title="Contribution margin trend"><MarginChart points={points} /></Panel>
       </section>
+      <Panel title="Employee cost shares">
+        <p className="mb-3 text-sm text-[#667085]">People with cost allocated to this product. The amount is this product's share, not the person's total cost.</p>
+        {!sharesEnabled ? <p className="text-sm text-[#667085]">Individual shares are visible to this product's team, plus Admin and HR / Finance. The employee cost total above stays on the product summary.</p> : null}
+        {shares.isLoading ? <p className="text-sm text-[#667085]">Loading allocated employees…</p> : null}
+        {shares.error ? <ErrorNote message={errorMessage(shares.error)} /> : null}
+        {sharesEnabled && !shares.isLoading && !shares.error && (shares.data ?? []).length === 0 ? <p className="text-sm text-[#667085]">No employee cost is allocated to this product for {periodLabel(period)}.</p> : null}
+        {(shares.data ?? []).length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
+                <tr>{["Employee", "Designation", "Allocated cost", "Share"].map((label) => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr>
+              </thead>
+              <tbody>
+                {(shares.data ?? []).map((line) => (
+                  <tr key={line.id} className="border-b border-[#F2F4F7]">
+                    <td className="px-2 py-2 font-medium">{line.name}</td>
+                    <td className="px-2 py-2">{line.designation}</td>
+                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(line.amountMinor, currency)}</td>
+                    <td className="px-2 py-2 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </Panel>
       <Panel title="Monthly financial records">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-sm">

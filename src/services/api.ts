@@ -11,6 +11,7 @@ import {
   writeBatch,
   type QueryConstraint,
 } from "firebase/firestore";
+import { buildEmployeeCostLines, employeeCostLineBody } from "@shared/employee-costs";
 import {
   buildPeriodSummary,
   prepareAllocation,
@@ -28,6 +29,7 @@ import type {
   Category,
   Employee,
   EmployeeAllocation,
+  EmployeeCostLine,
   ExpenseLine,
   ExpenseRecord,
   FinancialSummary,
@@ -325,9 +327,13 @@ export async function listEmployees(): Promise<Employee[]> {
 export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: string): Promise<void> {
   const now = new Date().toISOString();
   const employees = await listEmployees();
-  const duplicate = employees.find((employee) => employee.employeeCode.toLowerCase() === input.employeeCode.toLowerCase() && employee.id !== input.id);
+  const employeeCode = input.employeeCode.trim();
+  const duplicate = employeeCode
+    ? employees.find((employee) => employee.employeeCode.toLowerCase() === employeeCode.toLowerCase() && employee.id !== input.id)
+    : undefined;
   if (duplicate) throw new Error("An employee with this ID already exists.");
-  await setDoc(doc(database(), "employees", input.id), {
+  const saved: Employee = {
+    id: input.id,
     employeeCode: input.employeeCode.trim().toUpperCase(),
     name: input.name.trim(),
     designation: input.designation.trim(),
@@ -340,11 +346,86 @@ export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: st
     createdAt: input.createdAt || now,
     updatedAt: now,
     createdBy: input.createdBy || actor,
+  };
+  await setDoc(doc(database(), "employees", input.id), {
+    employeeCode: saved.employeeCode,
+    name: saved.name,
+    designation: saved.designation,
+    team: saved.team,
+    employmentStatus: saved.employmentStatus,
+    joiningDate: saved.joiningDate,
+    monthlyCostMinor: saved.monthlyCostMinor,
+    currency: saved.currency,
+    illustrative: saved.illustrative,
+    createdAt: saved.createdAt,
+    updatedAt: saved.updatedAt,
+    createdBy: saved.createdBy,
   });
+  await refreshEmployeeShareProfiles(saved);
 }
 
 export async function listAllocations(currency: string, period: string): Promise<EmployeeAllocation[]> {
   return readMonth<EmployeeAllocation>("employee_allocations", currency, period);
+}
+
+export async function listEmployeeCostLines(currency: string, period: string, productIds: string[]): Promise<EmployeeCostLine[]> {
+  if (productIds.length === 0) return [];
+  const groups = await Promise.all(
+    productIds.map((productId) => readMonth<EmployeeCostLine>("employee_cost_lines", currency, period, where("productId", "==", productId))),
+  );
+  return groups.flat().filter((line) => line.status === "posted");
+}
+
+async function refreshEmployeeShareProfiles(employee: Employee): Promise<void> {
+  const snap = await getDocs(query(collection(database(), "employee_cost_lines"), where("employeeId", "==", employee.id)));
+  if (snap.empty) return;
+  const profile = {
+    employeeCode: employee.employeeCode,
+    name: employee.name,
+    designation: employee.designation,
+    team: employee.team,
+    employmentStatus: employee.employmentStatus,
+  };
+  for (let index = 0; index < snap.docs.length; index += 400) {
+    const batch = writeBatch(database());
+    snap.docs.slice(index, index + 400).forEach((item) => batch.update(item.ref, profile));
+    await batch.commit();
+  }
+}
+
+async function syncEmployeeCostLines(currency: string, period: string, allocations: EmployeeAllocation[], employees: Employee[]): Promise<void> {
+  const people = new Map(employees.map((employee) => [employee.id, employee]));
+  const desired = new Map<string, Omit<EmployeeCostLine, "id">>();
+  for (const allocation of allocations) {
+    const employee = people.get(allocation.employeeId);
+    if (!employee || employee.name.trim().length < 2) continue;
+    for (const line of buildEmployeeCostLines({
+      allocationId: allocation.id,
+      employee,
+      financialPeriod: period,
+      currency,
+      allocations: allocation.allocations,
+      illustrative: allocation.illustrative,
+      status: "posted",
+    })) {
+      desired.set(line.id, employeeCostLineBody(line));
+    }
+  }
+  const existing = await readMonth<EmployeeCostLine>("employee_cost_lines", currency, period);
+  const operations: { id: string; data?: Omit<EmployeeCostLine, "id"> }[] = [];
+  for (const [id, data] of desired) operations.push({ id, data });
+  for (const line of existing) {
+    if (!desired.has(line.id)) operations.push({ id: line.id });
+  }
+  for (let index = 0; index < operations.length; index += 400) {
+    const batch = writeBatch(database());
+    for (const operation of operations.slice(index, index + 400)) {
+      const reference = doc(database(), "employee_cost_lines", operation.id);
+      if (operation.data) batch.set(reference, operation.data);
+      else batch.delete(reference);
+    }
+    await batch.commit();
+  }
 }
 
 export async function saveAllocation(input: Omit<EmployeeAllocation, "updatedAt" | "allocationTotalMinor">, actor: string, recompute = true): Promise<void> {
@@ -476,6 +557,7 @@ export async function recomputePeriod(currency: string, period: string): Promise
     for (const item of documents.slice(index, index + 400)) batch.set(doc(database(), "financial_summaries", item.id), item.data);
     await batch.commit();
   }
+  await syncEmployeeCostLines(currency, period, employeeAllocations, employees);
   return { id: documents[0].id, ...(company as Omit<FinancialSummary, "id">) };
 }
 
@@ -487,6 +569,7 @@ export async function deleteIllustrativeData(): Promise<number> {
     "expense_lines",
     "employees",
     "employee_allocations",
+    "employee_cost_lines",
     "infrastructure_costs",
     "infrastructure_lines",
     "financial_summaries",

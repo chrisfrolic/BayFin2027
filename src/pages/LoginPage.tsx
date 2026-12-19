@@ -6,17 +6,10 @@ import { useAuth } from "@/context/AuthContext";
 import { auth, usingEmulators } from "@/lib/firebase";
 import { controlClass, errorMessage } from "@/lib/utils";
 
-const DEMO = [
-  ["Admin", "admin@targetbay.dev", "Bayiq-Admin-2027"],
-  ["HR / Finance", "finance@targetbay.dev", "Bayiq-Finance-2027"],
-  ["Product Manager", "manager@targetbay.dev", "Bayiq-Manager-2027"],
-  ["Viewer", "viewer@targetbay.dev", "Bayiq-Viewer-2027"],
-];
-
 export default function LoginPage() {
   const { user, profile, loading } = useAuth();
-  const [email, setEmail] = useState(usingEmulators ? "admin@targetbay.dev" : "");
-  const [password, setPassword] = useState(usingEmulators ? "Bayiq-Admin-2027" : "");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
@@ -86,16 +79,6 @@ export default function LoginPage() {
           <Button className="mt-2 w-full" type="button" variant="secondary" disabled={pending} onClick={() => void google()}>
             Continue with Google
           </Button>
-          {usingEmulators ? (
-            <div className="mt-6 rounded-xl border border-[#E6E8EF] bg-white p-3 text-xs leading-5 text-[#667085]">
-              <p className="font-medium text-[#344054]">Local emulator accounts</p>
-              {DEMO.map(([role, account, pass]) => (
-                <button key={account} type="button" className="mt-2 block text-left hover:text-[#6D28D9]" onClick={() => { setEmail(account); setPassword(pass); }}>
-                  {role}: {account}
-                </button>
-              ))}
-            </div>
-          ) : null}
         </form>
       </section>
     </div>

@@ -21,7 +21,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { ROLE_LABEL } from "@/lib/labels";
-import { hasCompanyAccess } from "@/lib/permissions";
+import { canViewSalaries, hasCompanyAccess } from "@/lib/permissions";
 import { listProducts } from "@/services/api";
 import { cn } from "@/lib/utils";
 
@@ -86,7 +86,7 @@ export function AppShell() {
         {NAV.filter((item) => {
           if (!profile) return false;
           if (item.admin && profile.role !== "admin") return false;
-          if (item.salary && profile.role !== "admin" && profile.role !== "hr_finance") return false;
+          if (item.salary && !canViewSalaries(profile.role) && profile.productIds.length === 0) return false;
           return true;
         }).map((item) => (
           <NavLink

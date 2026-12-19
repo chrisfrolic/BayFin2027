@@ -4,7 +4,7 @@ import { onDocumentWritten } from "firebase-functions/v2/firestore";
 import { recomputePeriod } from "./recompute";
 
 initializeApp();
-setGlobalOptions({ region: "us-central1", maxInstances: 10 });
+setGlobalOptions({ region: "asia-south1", maxInstances: 10 });
 
 interface PeriodDoc {
   currency?: unknown;

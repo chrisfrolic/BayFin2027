@@ -14,12 +14,13 @@ import { useFilters, useHeaderAction } from "@/context/FilterContext";
 import { combineAssigned, emptySummary } from "@/lib/combine";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { categoryLabel, infraGroup } from "@/lib/labels";
-import { canViewSalaries, canWriteFinancials, hasCompanyAccess } from "@/lib/permissions";
+import { canViewSalaries, canWriteFinancials, employeeShareProductIds, hasCompanyAccess } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
 import {
   getSettings,
   getSummary,
   listAllocations,
+  listEmployeeCostLines,
   listEmployees,
   listCategories,
   listExpenseLines,
@@ -125,14 +126,17 @@ export default function OverviewPage() {
     queryFn: async () => {
       if (!categoryId || !profile) return [];
       if (categoryId === "employee_costs") {
-        if (!canViewSalaries(profile.role)) return [{ label: "Payroll detail is limited to Admin and HR / Finance.", amount: current?.employeeCostMinor ?? 0 }];
-        const [allocations, employees] = await Promise.all([listAllocations(currency, period), listEmployees()]);
-        const employeeNames = new Map(employees.map((employee) => [employee.id, employee.name]));
-        return allocations.flatMap((allocation) =>
-          allocation.allocations
-            .filter((slice) => productId === "all" || slice.productId === productId)
-            .map((slice) => ({ label: `${employeeNames.get(allocation.employeeId) ?? "Employee"} · ${productName(slice.productId)}`, amount: slice.amountMinor })),
-        );
+        if (canViewSalaries(profile.role) && productId === "all") {
+          const [allocations, employees] = await Promise.all([listAllocations(currency, period), listEmployees()]);
+          const employeeNames = new Map(employees.map((employee) => [employee.id, employee.name]));
+          return allocations.flatMap((allocation) =>
+            allocation.allocations.map((slice) => ({ label: `${employeeNames.get(allocation.employeeId) ?? "Employee"} · ${productName(slice.productId)}`, amount: slice.amountMinor })),
+          );
+        }
+        const ids = employeeShareProductIds(profile, productId);
+        if (ids.length === 0) return [{ label: "Individual employee shares are limited to the assigned product team.", amount: 0 }];
+        const shares = await listEmployeeCostLines(currency, period, ids);
+        return shares.map((line) => ({ label: `${line.name} · ${productName(line.productId)}`, amount: line.amountMinor }));
       }
       if (categoryId === "infrastructure") {
         if (company && productId === "all") {
@@ -331,7 +335,7 @@ export default function OverviewPage() {
               <Stat label="Allocation completion" value={formatBps(current.allocationCompletionBps)} />
             </dl>
           ) : (
-            <p className="mt-3 text-sm leading-6 text-[#667085]">Allocated employee cost in this view is {formatMoney(current.employeeCostMinor, currency)}. Individual salary records stay with Admin and HR / Finance.</p>
+            <p className="mt-3 text-sm leading-6 text-[#667085]">Allocated employee cost in this view is {formatMoney(current.employeeCostMinor, currency)}. Open Employee Costs to see each person's share for this product. Full salaries stay with Admin and HR / Finance.</p>
           )}
         </div>
         <div className="rounded-2xl border border-[#E6E8EF] bg-white p-5">

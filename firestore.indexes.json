@@ -52,6 +52,23 @@
       ]
     },
     {
+      "collectionGroup": "employee_cost_lines",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "currency", "order": "ASCENDING" },
+        { "fieldPath": "financialPeriod", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "employee_cost_lines",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "currency", "order": "ASCENDING" },
+        { "fieldPath": "financialPeriod", "order": "ASCENDING" },
+        { "fieldPath": "productId", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "revenue",
       "queryScope": "COLLECTION",
       "fields": [

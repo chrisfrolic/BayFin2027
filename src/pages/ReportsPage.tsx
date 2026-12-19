@@ -8,9 +8,9 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { categoryLabel } from "@/lib/labels";
-import { canViewSalaries, hasCompanyAccess } from "@/lib/permissions";
+import { employeeShareProductIds, hasCompanyAccess, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { getSummary, listCategories, listEmployees, listExpenses, listInfrastructure, listProducts, listRevenue } from "@/services/api";
+import { getSummary, listCategories, listEmployeeCostLines, listEmployees, listExpenses, listInfrastructure, listProducts, listRevenue } from "@/services/api";
 
 const REPORTS = [
   ["company", "Company financial summary"],
@@ -99,22 +99,29 @@ export default function ReportsPage() {
           Products: "productIds" in record ? record.productIds.map(productName).join(", ") : "",
         }));
       }
-      if (!canViewSalaries(profile.role)) {
-        return summaries.flatMap((summary, index) => (summary?.products ?? []).map((figure) => ({
-          Period: periodLabel(periods[index]),
-          Product: productName(figure.productId),
-          "Allocated employee cost": majorUnits(figure.employeeCostMinor),
-          Currency: currency,
-        })));
+      if (salaryRegisterVisible(profile, productId)) {
+        const employees = await listEmployees();
+        return employees.map((employee) => ({
+          "Employee ID": employee.employeeCode,
+          Name: employee.name,
+          Team: employee.team,
+          Status: employee.employmentStatus,
+          "Monthly cost": majorUnits(employee.monthlyCostMinor),
+          Currency: employee.currency,
+        }));
       }
-      const employees = await listEmployees();
-      return employees.map((employee) => ({
-        "Employee ID": employee.employeeCode,
-        Name: employee.name,
-        Team: employee.team,
-        Status: employee.employmentStatus,
-        "Monthly cost": majorUnits(employee.monthlyCostMinor),
-        Currency: employee.currency,
+      const shareIds = employeeShareProductIds(profile, productId);
+      const shares = await Promise.all(periods.map((item) => listEmployeeCostLines(currency, item, shareIds)));
+      return shares.flat().map((line) => ({
+        Period: line.financialPeriod,
+        Product: productName(line.productId),
+        "Employee ID": line.employeeCode,
+        Name: line.name,
+        Designation: line.designation,
+        Status: line.employmentStatus,
+        "Allocated cost": majorUnits(line.amountMinor),
+        "Allocated share": Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "",
+        Currency: line.currency,
       }));
     },
   });
@@ -148,7 +155,7 @@ export default function ReportsPage() {
         <Button variant="secondary" disabled={rows.length === 0} onClick={() => exportCsv(`bayiq-${report}.csv`, rows)}>Export CSV</Button>
         <Button variant="secondary" disabled={rows.length === 0} onClick={() => exportExcel(`bayiq-${report}.xlsx`, rows, "Report")}>Export Excel</Button>
       </div>
-      {report === "employees" && !canViewSalaries(profile.role) ? <p className="text-sm text-[#667085]">Salary amounts are excluded. This report shows allocated employee cost by product.</p> : null}
+      {report === "employees" && !salaryRegisterVisible(profile, productId) ? <p className="text-sm text-[#667085]">Each row is the cost share for one product. Full monthly salaries are included only on the company-wide employee report for Admin and HR / Finance.</p> : null}
       {data.isLoading ? <LoadingBlock label="Building report…" /> : null}
       {data.error ? <ErrorNote message={errorMessage(data.error)} /> : null}
       {!data.isLoading && rows.length === 0 ? <EmptyState title="No rows for these filters" body="Change the period, product, or category. Exports use the rows shown here." /> : null}
