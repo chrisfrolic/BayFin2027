@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { prepareAllocation } from "./finance";
-import { allocationSliceForProduct, buildEmployeeCostLines, employeeAllocatedToProduct, employeeCostLineBody } from "./employee-costs";
+import { allocationSliceForProduct, buildEmployeeCostLines, commonEmployeeGroupName, commonEmployeeTeamId, employeeAllocatedToProduct, employeeCostLineBody } from "./employee-costs";
 import type { EmployeeAllocation } from "./types";
 
 const employee = {
@@ -89,5 +89,17 @@ describe("employee cost shares", () => {
     expect(allocationSliceForProduct(allocation, "bayengage")).toEqual({ productId: "bayengage", percentBps: 6_000, amountMinor: 300_000 });
     expect(allocationSliceForProduct(allocation, "bayrewards")?.amountMinor).toBe(200_000);
     expect(allocationSliceForProduct(allocation, "bayengage")?.amountMinor).not.toBe(allocation.monthlyCostMinor);
+  });
+
+  it("keeps a common group name and falls back for older records", () => {
+    expect(commonEmployeeGroupName("Support Team")).toBe("Support Team");
+    expect(commonEmployeeGroupName("  Shared Resources  ")).toBe("Shared Resources");
+    expect(commonEmployeeGroupName("")).toBe("Common");
+    expect(commonEmployeeGroupName(undefined)).toBe("Common");
+  });
+
+  it("keeps a stable common team id across months", () => {
+    expect(commonEmployeeTeamId({ id: "USD_2026-12" })).toBe("USD_2026-12");
+    expect(commonEmployeeTeamId({ id: "team-ops-jan", teamId: "team-ops" })).toBe("team-ops");
   });
 });

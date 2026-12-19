@@ -9,7 +9,11 @@ export default defineConfig({
     alias: {
       "@": resolve(import.meta.dirname, "src"),
       "@shared": resolve(import.meta.dirname, "shared"),
+      exceljs: resolve(import.meta.dirname, "node_modules/exceljs/dist/exceljs.min.js"),
     },
+  },
+  optimizeDeps: {
+    exclude: ["exceljs"],
   },
   test: {
     environment: "node",

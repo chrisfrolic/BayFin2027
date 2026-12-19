@@ -443,4 +443,42 @@ describe("product employee cost access", () => {
     await assertFails(getDocs(query(collection(db("engage"), "employee_cost_lines"), where("employeeId", "==", "emp-01"))));
     await assertSucceeds(getDocs(query(collection(db("engage"), "employee_cost_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"), where("productId", "==", "bayengage"))));
   });
+
+  it("keeps common employee costs with admin and hr finance", async () => {
+    const common = {
+      financialPeriod: "2026-12",
+      currency: "USD",
+      name: "Support Team",
+      headcount: 4,
+      unitCostMinor: 200_000,
+      monthlyCostMinor: 200_000,
+      allocations: [
+        { productId: "bayengage", percentBps: 3_000, amountMinor: 60_000 },
+        { productId: "bayrewards", percentBps: 2_000, amountMinor: 40_000 },
+        { productId: "inboxeagle", percentBps: 3_000, amountMinor: 60_000 },
+        { productId: "bayreviews", percentBps: 2_000, amountMinor: 40_000 },
+      ],
+      allocationTotalMinor: 200_000,
+      productIds: ["bayengage", "bayrewards", "inboxeagle", "bayreviews"],
+      illustrative: false,
+      createdAt: stamp,
+      updatedAt: stamp,
+      createdBy: "admin",
+    };
+    await assertSucceeds(setDoc(doc(db("admin"), "common_employee_costs", "USD_2026-12"), common));
+    await assertSucceeds(getDoc(doc(db("admin"), "common_employee_costs", "USD_2026-12")));
+    await assertSucceeds(getDoc(doc(db("finance"), "common_employee_costs", "USD_2026-12")));
+    await assertFails(getDoc(doc(db("engage"), "common_employee_costs", "USD_2026-12")));
+    await assertFails(getDoc(doc(db("assigned"), "common_employee_costs", "USD_2026-12")));
+    await assertFails(setDoc(doc(db("engage"), "common_employee_costs", "USD_2026-12"), { ...common, createdBy: "engage" }));
+    await assertFails(setDoc(doc(db("admin"), "common_employee_costs", "USD_2026-11"), { ...common, financialPeriod: "2026-11", headcount: 0, monthlyCostMinor: 0, allocationTotalMinor: 0 }));
+    await assertFails(setDoc(doc(db("admin"), "common_employee_costs", "USD_2026-10"), { ...common, financialPeriod: "2026-10", allocationTotalMinor: 150_000 }));
+    await assertFails(setDoc(doc(db("admin"), "common_employee_costs", "USD_2026-07"), { ...common, financialPeriod: "2026-07", monthlyCostMinor: 800_000, unitCostMinor: 200_000, allocationTotalMinor: 800_000 }));
+    await assertFails(setDoc(doc(db("admin"), "common_employee_costs", "USD_2026-08"), { ...common, financialPeriod: "2026-08", name: "" }));
+    await assertSucceeds(setDoc(doc(db("finance"), "common_employee_costs", "USD_2026-09"), { ...common, financialPeriod: "2026-09", createdBy: "finance" }));
+    await assertSucceeds(setDoc(doc(db("admin"), "common_employee_costs", "team-ops"), { ...common, teamId: "team-ops", name: "Team Ops" }));
+    await assertSucceeds(setDoc(doc(db("admin"), "common_employee_costs", "team-deliverability"), { ...common, teamId: "team-deliverability", name: "Team Deliverability", monthlyCostMinor: 211_500, unitCostMinor: 211_500, allocationTotalMinor: 211_500, allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 211_500 }], productIds: ["bayengage"] }));
+    await assertSucceeds(getDoc(doc(db("admin"), "common_employee_costs", "team-ops")));
+    await assertSucceeds(getDoc(doc(db("admin"), "common_employee_costs", "team-deliverability")));
+  });
 });

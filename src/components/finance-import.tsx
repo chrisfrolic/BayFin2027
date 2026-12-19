@@ -1,8 +1,8 @@
 import { useState } from "react";
-import Papa from "papaparse";
-import * as XLSX from "xlsx";
 import { Button } from "@/components/ui/button";
 import { exportExcel } from "@/lib/export";
+import { readImportRows } from "@/lib/import-file";
+import { errorMessage } from "@/lib/utils";
 
 export function FinanceImportCard({
   title,
@@ -28,17 +28,19 @@ export function FinanceImportCard({
   onImport: () => void;
 }) {
   const [fileName, setFileName] = useState("");
+  const [fileError, setFileError] = useState("");
 
   async function readFile(file: File) {
-    const buffer = await file.arrayBuffer();
-    const parsed = file.name.toLowerCase().endsWith(".csv")
-      ? Papa.parse<Record<string, string>>(new TextDecoder().decode(buffer), { header: true, skipEmptyLines: true }).data
-      : (() => {
-          const book = XLSX.read(buffer, { type: "array", cellDates: true });
-          return XLSX.utils.sheet_to_json<Record<string, unknown>>(book.Sheets[book.SheetNames[0]], { raw: false, defval: "" });
-        })();
-    setFileName(file.name);
-    onRows(parsed.filter((row) => Object.values(row).some((value) => String(value ?? "").trim())));
+    try {
+      const parsed = await readImportRows(file);
+      setFileName(file.name);
+      setFileError("");
+      onRows(parsed.filter((row) => Object.values(row).some((value) => String(value ?? "").trim())));
+    } catch (error) {
+      setFileName("");
+      setFileError(errorMessage(error));
+      onRows([]);
+    }
   }
 
   return (
@@ -46,13 +48,14 @@ export function FinanceImportCard({
       <p className="font-medium">{title}</p>
       <p className="mt-1 text-[#667085]">{instructions}</p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button type="button" variant="secondary" onClick={() => exportExcel(templateName, templateRows, "Template")}>Download template</Button>
+        <Button type="button" variant="secondary" onClick={() => void exportExcel(templateName, templateRows, "Template")}>Download template</Button>
         <label className="inline-flex cursor-pointer items-center rounded-lg border border-[#E6E8EF] bg-white px-3 py-2 text-sm">
           Choose file
-          <input className="sr-only" type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.target.files?.[0]; if (file) void readFile(file); }} />
+          <input className="sr-only" type="file" accept=".csv,.xlsx" onChange={(event) => { const file = event.target.files?.[0]; if (file) void readFile(file); }} />
         </label>
       </div>
       {fileName ? <p className="mt-2 text-xs text-[#667085]">Previewing {fileName}</p> : null}
+      {fileError ? <p className="mt-2 text-xs text-rose-700">{fileError}</p> : null}
       {errors.length > 0 ? (
         <ul className="mt-3 list-disc space-y-1 pl-5 text-rose-700">
           {errors.slice(0, 8).map((error) => <li key={error}>{error}</li>)}

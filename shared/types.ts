@@ -157,6 +157,24 @@ export interface Employee {
   createdBy: string;
 }
 
+export interface CommonEmployeeCost {
+  id: string;
+  teamId: string;
+  financialPeriod: string;
+  currency: string;
+  name: string;
+  headcount: number;
+  unitCostMinor: number;
+  monthlyCostMinor: number;
+  allocations: AllocationSlice[];
+  allocationTotalMinor: number;
+  productIds: string[];
+  illustrative: boolean;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+}
+
 export interface EmployeeAllocation {
   id: string;
   employeeId: string;
@@ -247,6 +265,7 @@ export interface UserProfile {
   role: Role;
   productIds: string[];
   companyAccess: boolean;
+  disabled?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -256,6 +275,7 @@ export interface AppSettings {
   defaultCurrency: string;
   financialYearStartMonth: number;
   sampleData: boolean;
+  closedThroughPeriod?: string;
 }
 
 export interface CategoryAmount {

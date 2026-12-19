@@ -1,9 +1,15 @@
 import { initializeApp } from "firebase-admin/app";
 import { setGlobalOptions } from "firebase-functions/v2";
-import { onDocumentWritten } from "firebase-functions/v2/firestore";
+import { onDocumentWrittenWithAuthContext } from "firebase-functions/v2/firestore";
+import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { getFirestore } from "firebase-admin/firestore";
+import { changeAction, writeAuditLog } from "./audit";
+import { beforeAccountCreated, beforeAccountSignedIn, recordFailedLogin, recordLogout } from "./auth";
 import { recomputePeriod } from "./recompute";
 import { generateRecurringExpenses } from "./recurring";
+
+export { beforeAccountCreated, beforeAccountSignedIn, recordFailedLogin, recordLogout };
 
 function currentFinancialPeriod(now = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -37,12 +43,49 @@ async function refresh(before: PeriodDoc | undefined, after: PeriodDoc | undefin
   }
 }
 
-export const onRevenueWritten = onDocumentWritten("revenue/{id}", (event) =>
-  refresh(event.data?.before.data(), event.data?.after.data()),
-);
-export const onExpenseWritten = onDocumentWritten("expenses/{id}", async (event) => {
+async function auditWrite(
+  collection: string,
+  documentId: string,
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+  actor = "",
+  authType = "",
+) {
+  const data = after ?? before ?? {};
+  const productIds = Array.isArray(data.productIds) ? data.productIds.filter((item): item is string => typeof item === "string") : typeof data.productId === "string" ? [data.productId] : [];
+  await writeAuditLog({
+    action: changeAction(before, after),
+    collection,
+    documentId,
+    productIds,
+    financialPeriod: typeof data.financialPeriod === "string" ? data.financialPeriod : "",
+    actor,
+    authType,
+  });
+}
+
+export const onRevenueWritten = onDocumentWrittenWithAuthContext("revenue/{id}", async (event) => {
+  await auditWrite("revenue", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
   await refresh(event.data?.before.data(), event.data?.after.data());
+});
+export const onExpenseWritten = onDocumentWrittenWithAuthContext("expenses/{id}", async (event) => {
+  const before = event.data?.before.data();
   const after = event.data?.after.data();
+  await auditWrite("expenses", event.params.id, before, after, event.authId, event.authType);
+  const data = after ?? before ?? {};
+  const productIds = Array.isArray(data.productIds) ? data.productIds.filter((item): item is string => typeof item === "string") : [];
+  if (productIds.length > 0) {
+    await getFirestore().collection("expense_audit").add({
+      expenseId: event.params.id,
+      action: changeAction(before, after),
+      actor: event.authId ?? "server",
+      at: new Date().toISOString(),
+      scope: "record",
+      financialPeriod: typeof data.financialPeriod === "string" ? data.financialPeriod : "",
+      productIds,
+    });
+  }
+  await refresh(before, after);
   if (after?.costType === "recurring" && (!after.recurringSourceId || after.recurringSourceId === event.params.id)) {
     await generateRecurringExpenses(currentFinancialPeriod());
   }
@@ -54,23 +97,51 @@ export const generateMonthlyRecurringExpenses = onSchedule(
     await generateRecurringExpenses(currentFinancialPeriod());
   },
 );
-export const onInfrastructureWritten = onDocumentWritten("infrastructure_costs/{id}", (event) =>
-  refresh(event.data?.before.data(), event.data?.after.data()),
-);
-export const onAllocationWritten = onDocumentWritten("employee_allocations/{id}", (event) =>
-  refresh(event.data?.before.data(), event.data?.after.data()),
-);
+export const onInfrastructureWritten = onDocumentWrittenWithAuthContext("infrastructure_costs/{id}", async (event) => {
+  await auditWrite("infrastructure_costs", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
+  await refresh(event.data?.before.data(), event.data?.after.data());
+});
+export const onAllocationWritten = onDocumentWrittenWithAuthContext("employee_allocations/{id}", async (event) => {
+  await auditWrite("employee_allocations", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
+  await refresh(event.data?.before.data(), event.data?.after.data());
+});
+export const onCommonEmployeeCostWritten = onDocumentWrittenWithAuthContext("common_employee_costs/{id}", async (event) => {
+  await auditWrite("common_employee_costs", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
+  await refresh(event.data?.before.data(), event.data?.after.data());
+});
 
-export const onProductWritten = onDocumentWritten("products/{id}", async () => {
+export const onProductWritten = onDocumentWrittenWithAuthContext("products/{id}", async (event) => {
+  await auditWrite("products", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
   const period = new Date();
   const financialPeriod = `${period.getFullYear()}-${String(period.getMonth() + 1).padStart(2, "0")}`;
   await recomputePeriod("USD", financialPeriod);
 });
 
-export const onEmployeeWritten = onDocumentWritten("employees/{id}", async (event) => {
+export const onEmployeeWritten = onDocumentWrittenWithAuthContext("employees/{id}", async (event) => {
+  await auditWrite("employees", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
   const data = event.data?.after.data() ?? event.data?.before.data();
   const currency = typeof data?.currency === "string" ? data.currency : "USD";
   const period = new Date();
   const financialPeriod = `${period.getFullYear()}-${String(period.getMonth() + 1).padStart(2, "0")}`;
   await recomputePeriod(currency, financialPeriod);
+});
+
+export const onUserWritten = onDocumentWrittenWithAuthContext("users/{id}", async (event) => {
+  await auditWrite("users", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
+});
+
+export const recomputePeriodCallable = onCall({ region: "asia-south1" }, async (request) => {
+  if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Sign in required.");
+  const currency = typeof request.data?.currency === "string" ? request.data.currency : "";
+  const period = typeof request.data?.period === "string" ? request.data.period : "";
+  if (!/^[A-Z]{3}$/.test(currency) || !/^[0-9]{4}-[0-9]{2}$/.test(period)) {
+    throw new HttpsError("invalid-argument", "Currency and month are required.");
+  }
+  const profile = await getFirestore().collection("users").doc(request.auth.uid).get();
+  const role = profile.data()?.role;
+  if (!profile.exists || profile.data()?.disabled === true || (role !== "admin" && role !== "hr_finance")) {
+    throw new HttpsError("permission-denied", "Only Admin and HR / Finance can recalculate a month.");
+  }
+  await recomputePeriod(currency, period);
+  return { ok: true };
 });

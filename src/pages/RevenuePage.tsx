@@ -207,7 +207,7 @@ export default function RevenuePage() {
       <div className="flex flex-wrap items-center gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search revenue" className={`${controlClass} max-w-xs`} />
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showVoid} onChange={(event) => setShowVoid(event.target.checked)} /> Show removed</label>
-        <Button variant="secondary" onClick={() => exportExcel(`bayiq-revenue-${period}.xlsx`, exportRows, "Revenue")}>Export Excel</Button>
+        <Button variant="secondary" onClick={() => void exportExcel(`bayiq-revenue-${period}.xlsx`, exportRows, "Revenue")}>Export Excel</Button>
         {writable ? <Button onClick={() => start()}>Add revenue</Button> : <span className="text-sm text-[#667085]">Read only</span>}
       </div>
       {writable ? (

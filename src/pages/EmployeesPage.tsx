@@ -1,16 +1,14 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import Papa from "papaparse";
 import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
-import * as XLSX from "xlsx";
 import { z } from "zod";
 import { formatBps, formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
 import { currentPeriod } from "@shared/periods";
-import { allocationSliceForProduct, employeeAllocatedToProduct } from "@shared/employee-costs";
+import { allocationSliceForProduct, commonEmployeeGroupName, employeeAllocatedToProduct } from "@shared/employee-costs";
 import { findExistingImportMatch, parseEmployeeImportRows } from "@shared/employee-import";
-import { CURRENCIES, EMPLOYMENT_STATUSES, type Employee, type EmployeeAllocation, type UserProfile } from "@shared/types";
+import { CURRENCIES, EMPLOYMENT_STATUSES, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type UserProfile } from "@shared/types";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -19,9 +17,10 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { EMPLOYMENT_LABEL } from "@/lib/labels";
-import { canManageAssignedEmployees, canViewSalaries, canWriteAssignedFinancials, employeeShareProductIds, isProductHead, salaryRegisterVisible } from "@/lib/permissions";
+import { canManageAssignedEmployees, canViewSalaries, employeeShareProductIds, isProductHead, salaryRegisterVisible } from "@/lib/permissions";
+import { readImportRows } from "@/lib/import-file";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { carryForwardAllocations, getSummary, listAllocations, listEmployeeCostLines, listEmployees, listProducts, newId, saveAllocation, saveEmployee } from "@/services/api";
+import { carryForwardAllocations, getSummary, listAllocations, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listProducts, newId, saveAllocation, saveCommonEmployeeCost, saveEmployee } from "@/services/api";
 
 const schema = z.object({
   employeeCode: z.string().trim().max(20),
@@ -39,7 +38,7 @@ export default function EmployeesPage() {
   const { currency, period, productId } = useFilters();
   const client = useQueryClient();
   const allowed = profile ? canManageAssignedEmployees(profile) : false;
-  const writable = profile ? canWriteAssignedFinancials(profile) : false;
+  const writable = profile ? canViewSalaries(profile.role) : false;
   const companyRegister = profile ? canViewSalaries(profile.role) : false;
   const productHead = profile ? isProductHead(profile.role) : false;
   const [search, setSearch] = useState("");
@@ -47,15 +46,21 @@ export default function EmployeesPage() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
   const [allocating, setAllocating] = useState<Employee | null>(null);
+  const [editingCommon, setEditingCommon] = useState(false);
+  const [editingCommonRecord, setEditingCommonRecord] = useState<CommonEmployeeCost | null>(null);
+  const [headcount, setHeadcount] = useState("1");
   const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
   const [importRows, setImportRows] = useState<Record<string, string>[]>([]);
   const [pending, setPending] = useState(false);
   const employees = useQuery({ queryKey: ["employees"], queryFn: listEmployees, enabled: allowed });
   const allocations = useQuery({ queryKey: ["allocations", currency, period], queryFn: () => listAllocations(currency, period), enabled: allowed });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts, enabled: allowed });
+  const common = useQuery({ queryKey: ["common-employees", currency, period], queryFn: () => listCommonEmployeeCosts(currency, period), enabled: allowed });
   const register = profile ? salaryRegisterVisible(profile, productId) : false;
   const summary = useQuery({ queryKey: ["summary", currency, period, register ? "company" : productId], queryFn: () => getSummary(currency, period, register ? null : productId), enabled: companyRegister });
   const form = useForm({ resolver: zodResolver(schema) });
+  const watchedTeam = form.watch("team");
+  const commonMode = editingCommon || (!editing && watchedTeam === "Common");
   const allocationFor = (employeeId: string) => allocations.data?.find((item) => item.employeeId === employeeId);
   const filtered = (employees.data ?? []).filter((employee) => {
     const matchesSearch = `${employee.name} ${employee.employeeCode} ${employee.team} ${employee.designation}`.toLowerCase().includes(search.toLowerCase());
@@ -73,6 +78,10 @@ export default function EmployeesPage() {
 
   function start(employee?: Employee) {
     setEditing(employee ?? null);
+    setEditingCommon(false);
+    setEditingCommonRecord(null);
+    setHeadcount("1");
+    setRows([emptyRow()]);
     const selected = productChoices.find((product) => product.id === productId);
     form.reset({
       employeeCode: employee?.employeeCode ?? "",
@@ -87,8 +96,75 @@ export default function EmployeesPage() {
     setOpen(true);
   }
 
+  function startCommon(record?: CommonEmployeeCost | null) {
+    setEditing(null);
+    setEditingCommon(true);
+    setEditingCommonRecord(record ?? null);
+    setHeadcount(String(record?.headcount ?? 1));
+    setRows(record?.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) ?? [emptyRow()]);
+    form.reset({
+      employeeCode: "",
+      name: record ? commonEmployeeGroupName(record.name) : "",
+      designation: "",
+      team: "Common",
+      employmentStatus: "active",
+      joiningDate: "",
+      monthlyCost: record ? minorToInput(record.monthlyCostMinor) : "",
+      currency: record?.currency ?? currency,
+    });
+    setOpen(true);
+  }
+
+  async function submitCommon() {
+    if (!profile) return;
+    const count = Number(headcount);
+    const name = form.getValues("name").trim();
+    let monthlyCostMinor = 0;
+    try {
+      if (name.length < 2) throw new Error("Enter a group name.");
+      if (name.length > 80) throw new Error("Group name must be 80 characters or fewer.");
+      if (!Number.isInteger(count) || count < 1) throw new Error("Enter the number of common employees.");
+      monthlyCostMinor = parseMoneyToMinor(form.getValues("monthlyCost"));
+      if (monthlyCostMinor < 0) throw new Error("Employee cost cannot be negative.");
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return;
+    }
+    setPending(true);
+    try {
+      const allocations = rowsToAllocation({ amountMinor: monthlyCostMinor, expenseType: "shared", method: "percentage", rows, revenueWeights: weights });
+      const existing = editingCommonRecord;
+      await saveCommonEmployeeCost({
+        id: existing?.id ?? "",
+        teamId: existing?.teamId,
+        financialPeriod: period,
+        currency: form.getValues("currency"),
+        name,
+        headcount: count,
+        monthlyCostMinor,
+        allocations,
+        illustrative: existing?.illustrative ?? false,
+        createdAt: existing?.createdAt ?? new Date().toISOString(),
+        createdBy: existing?.createdBy ?? profile.id,
+      }, profile.id);
+      await client.invalidateQueries();
+      toast.success(existing ? "Common team updated" : "Common team added");
+      setOpen(false);
+      setEditingCommon(false);
+      setEditingCommonRecord(null);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
   async function submit(values: z.infer<typeof schema>) {
     if (!profile) return;
+    if (commonMode) {
+      await submitCommon();
+      return;
+    }
     let monthlyCostMinor = 0;
     try {
       monthlyCostMinor = parseMoneyToMinor(values.monthlyCost);
@@ -180,11 +256,16 @@ export default function EmployeesPage() {
   }
 
   async function importFile(file: File) {
-    const buffer = await file.arrayBuffer();
-    const parsed = file.name.toLowerCase().endsWith(".csv")
-      ? Papa.parse<Record<string, string>>(new TextDecoder().decode(buffer), { header: true, skipEmptyLines: true }).data
-      : XLSX.utils.sheet_to_json<Record<string, string>>(XLSX.read(buffer, { type: "array", cellDates: true }).Sheets[XLSX.read(buffer, { type: "array", cellDates: true }).SheetNames[0]], { raw: false, defval: "" });
-    setImportRows(parsed.filter((row) => Object.values(row).some(Boolean)));
+    try {
+      const parsed = await readImportRows(file);
+      setImportRows(parsed.filter((row) => Object.values(row).some(Boolean)).map((row) => {
+        const next: Record<string, string> = {};
+        for (const [key, value] of Object.entries(row)) next[key] = String(value ?? "");
+        return next;
+      }));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
   }
 
   async function commitImport() {
@@ -253,7 +334,7 @@ export default function EmployeesPage() {
 
   const exportRows = useMemo((): Record<string, string | number>[] => {
     if (!register) {
-      return productAllocated.map((employee) => {
+      const rows = productAllocated.map((employee) => {
         const slice = allocationSliceForProduct(allocationFor(employee.id), productId);
         return {
           "Employee ID": employee.employeeCode,
@@ -266,8 +347,23 @@ export default function EmployeesPage() {
           Currency: currency,
         };
       });
+      for (const team of common.data ?? []) {
+        const slice = allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId);
+        if (!slice) continue;
+        rows.push({
+          "Employee ID": "",
+          Name: commonEmployeeGroupName(team.name),
+          Designation: `${team.headcount} employees`,
+          Product: selectedProductName,
+          Status: "active",
+          "Allocated cost": majorUnits(slice.amountMinor),
+          "Allocated share": `${((slice.percentBps ?? 0) / 100).toFixed(0)}%`,
+          Currency: currency,
+        });
+      }
+      return rows;
     }
-    return (employees.data ?? []).map((employee) => ({
+    const rows = (employees.data ?? []).map((employee) => ({
       "Employee ID": employee.employeeCode,
       Name: employee.name,
       Designation: employee.designation,
@@ -276,12 +372,33 @@ export default function EmployeesPage() {
       "Monthly cost": majorUnits(employee.monthlyCostMinor),
       Currency: employee.currency,
     }));
-  }, [employees.data, productAllocated, register, productId, selectedProductName, currency, allocations.data]);
+    for (const team of common.data ?? []) {
+      rows.push({
+        "Employee ID": "",
+        Name: commonEmployeeGroupName(team.name),
+        Designation: `${team.headcount} employees`,
+        Product: "Common",
+        Status: "active",
+        "Monthly cost": majorUnits(team.monthlyCostMinor),
+        Currency: team.currency,
+      });
+    }
+    return rows;
+  }, [employees.data, productAllocated, register, productId, selectedProductName, currency, allocations.data, common.data]);
 
   if (!profile) return null;
   if (!allowed) return <ProductEmployeeCosts profile={profile} />;
-  if (employees.isLoading || allocations.isLoading) return <LoadingBlock />;
-  if (employees.error || allocations.error) return <ErrorNote message={errorMessage(employees.error ?? allocations.error)} />;
+  if (employees.isLoading || allocations.isLoading || common.isLoading) return <LoadingBlock />;
+  if (employees.error || allocations.error || common.error) return <ErrorNote message={errorMessage(employees.error ?? allocations.error ?? common.error)} />;
+  const commonTeams = common.data ?? [];
+  const visibleCommon = commonTeams.filter((team) => {
+    const slice = allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId);
+    if (register) return `${commonEmployeeGroupName(team.name)} common`.toLowerCase().includes(search.toLowerCase()) || search.trim() === "";
+    return !!slice;
+  });
+  const commonHeadcount = visibleCommon.reduce((sum, team) => sum + team.headcount, 0);
+  const commonAllocatedMinor = visibleCommon.reduce((sum, team) => sum + (allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId)?.amountMinor ?? 0), 0);
+  const showCommon = visibleCommon.length > 0;
   const companySummary = summary.data;
 
   return (
@@ -297,8 +414,8 @@ export default function EmployeesPage() {
       ) : null}
       {companyRegister && !register ? (
         <section className="grid gap-3 sm:grid-cols-2">
-          <Mini label="Employees allocated" value={String(productAllocated.length)} />
-          <Mini label="Allocated cost" value={formatMoney(allocatedCostMinor, currency)} />
+          <Mini label="Employees allocated" value={String(productAllocated.length + commonHeadcount)} />
+          <Mini label="Allocated cost" value={formatMoney(allocatedCostMinor + commonAllocatedMinor, currency)} />
         </section>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -315,13 +432,30 @@ export default function EmployeesPage() {
           {importRows.length > 0 ? <Button className="mt-3" disabled={pending} onClick={() => void commitImport()}>Import {importRows.length} rows</Button> : null}
         </div>
       ) : null}
-      {filtered.length === 0 ? <EmptyState title={register ? "No employees found" : "No allocated employees"} body={register ? "Add an employee or change the search." : `Nobody has a cost share for ${selectedProductName} in ${period}.`} /> : (
+      {filtered.length === 0 && !showCommon ? <EmptyState title={register ? "No employees found" : "No allocated employees"} body={register ? "Add an employee or change the search." : `Nobody has a cost share for ${selectedProductName} in ${period}.`} /> : (
       <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
         <table className="w-full min-w-[860px] text-sm">
           <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
             <tr>{["ID", "Name", "Designation", "Product", "Status", register ? "Monthly cost" : "Allocated cost", register ? period : "Share", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
           </thead>
           <tbody>
+            {visibleCommon.map((team) => {
+              const slice = allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId);
+              return (
+                <tr key={team.id} className="border-b border-[#F2F4F7]">
+                  <td className="px-3 py-3">—</td>
+                  <td className="px-3 py-3 font-medium">{commonEmployeeGroupName(team.name)}</td>
+                  <td className="px-3 py-3">—</td>
+                  <td className="px-3 py-3">{register ? "Common" : selectedProductName}</td>
+                  <td className="px-3 py-3">Active</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(register ? team.monthlyCostMinor : slice?.amountMinor ?? 0, currency)}</td>
+                  <td className="px-3 py-3">{register ? team.allocations.map((item) => `${products.data?.find((product) => product.id === item.productId)?.name ?? item.productId} ${(item.percentBps / 100).toFixed(0)}%`).join(", ") : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}</td>
+                  <td className="px-3 py-3 text-right">
+                    {writable ? <button type="button" className="text-[#344054]" onClick={() => startCommon(team)}>Edit</button> : null}
+                  </td>
+                </tr>
+              );
+            })}
             {visible.map((employee) => {
               const allocation = allocations.data?.find((item) => item.employeeId === employee.id);
               const slice = allocationSliceForProduct(allocation, productId);
@@ -348,26 +482,47 @@ export default function EmployeesPage() {
       <Pagination page={page} pageCount={Math.max(1, Math.ceil(filtered.length / 25))} total={filtered.length} onPage={setPage} />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
-          <DialogHeader title={editing ? "Edit employee" : "Add employee"} description="Monthly cost is the amount available to allocate. Inactive employees are skipped when creating new months." />
-          <form className="grid gap-4 md:grid-cols-2" onSubmit={form.handleSubmit((values) => void submit(values))}>
-            <Field label="Employee ID" error={form.formState.errors.employeeCode?.message}><input className={controlClass} {...form.register("employeeCode")} /></Field>
-            <Field label="Name" error={form.formState.errors.name?.message}><input className={controlClass} {...form.register("name")} /></Field>
-            <Field label="Designation" error={form.formState.errors.designation?.message}><input className={controlClass} {...form.register("designation")} /></Field>
-            <Field label="Product" error={form.formState.errors.team?.message}>
-              <select className={controlClass} {...form.register("team")}>
-                <option value="">Select a product</option>
-                {productChoices.map((product) => <option key={product.id} value={product.name}>{product.name}</option>)}
-                {!editing ? <option value="Common">Common</option> : null}
-                {editing?.team && !productChoices.some((product) => product.name === editing.team) ? <option value={editing.team}>{editing.team}</option> : null}
-              </select>
-            </Field>
-            <Field label="Status"><select className={controlClass} {...form.register("employmentStatus")}>{EMPLOYMENT_STATUSES.map((status) => <option key={status} value={status}>{EMPLOYMENT_LABEL[status]}</option>)}</select></Field>
-            <Field label="Joining date" error={form.formState.errors.joiningDate?.message}><input type="date" className={controlClass} {...form.register("joiningDate")} /></Field>
-            <Field label="Monthly cost" error={form.formState.errors.monthlyCost?.message}><input className={controlClass} {...form.register("monthlyCost")} /></Field>
-            <Field label="Currency"><select className={controlClass} {...form.register("currency")}>{CURRENCIES.map((item) => <option key={item}>{item}</option>)}</select></Field>
+          <DialogHeader title={editingCommon ? "Edit common employees" : editing ? "Edit employee" : "Add employee"} description={commonMode ? "Common employees are stored as one headcount. Monthly cost is the total amount allocated across products." : "Monthly cost is the amount available to allocate. Inactive employees are skipped when creating new months."} />
+          <form className="grid gap-4 md:grid-cols-2" onSubmit={(event) => { if (commonMode) { event.preventDefault(); void submitCommon(); return; } void form.handleSubmit((values) => void submit(values))(event); }}>
+            {commonMode ? (
+              <>
+                {!editingCommon ? (
+                  <Field label="Product" error={form.formState.errors.team?.message}>
+                    <select className={controlClass} {...form.register("team")}>
+                      <option value="">Select a product</option>
+                      {productChoices.map((product) => <option key={product.id} value={product.name}>{product.name}</option>)}
+                      <option value="Common">Common</option>
+                    </select>
+                  </Field>
+                ) : null}
+                <Field label="Name"><input className={controlClass} {...form.register("name")} /></Field>
+                <Field label="Number of Employees"><input className={controlClass} inputMode="numeric" value={headcount} onChange={(event) => setHeadcount(event.target.value)} /></Field>
+                <Field label="Monthly cost"><input className={controlClass} {...form.register("monthlyCost")} /></Field>
+                <Field label="Currency"><select className={controlClass} {...form.register("currency")}>{CURRENCIES.map((item) => <option key={item}>{item}</option>)}</select></Field>
+              </>
+            ) : (
+              <>
+                <Field label="Employee ID" error={form.formState.errors.employeeCode?.message}><input className={controlClass} {...form.register("employeeCode")} /></Field>
+                <Field label="Name" error={form.formState.errors.name?.message}><input className={controlClass} {...form.register("name")} /></Field>
+                <Field label="Designation" error={form.formState.errors.designation?.message}><input className={controlClass} {...form.register("designation")} /></Field>
+                <Field label="Product" error={form.formState.errors.team?.message}>
+                  <select className={controlClass} {...form.register("team")}>
+                    <option value="">Select a product</option>
+                    {productChoices.map((product) => <option key={product.id} value={product.name}>{product.name}</option>)}
+                    {!editing ? <option value="Common">Common</option> : null}
+                    {editing?.team && !productChoices.some((product) => product.name === editing.team) ? <option value={editing.team}>{editing.team}</option> : null}
+                  </select>
+                </Field>
+                <Field label="Status"><select className={controlClass} {...form.register("employmentStatus")}>{EMPLOYMENT_STATUSES.map((status) => <option key={status} value={status}>{EMPLOYMENT_LABEL[status]}</option>)}</select></Field>
+                <Field label="Joining date" error={form.formState.errors.joiningDate?.message}><input type="date" className={controlClass} {...form.register("joiningDate")} /></Field>
+                <Field label="Monthly cost" error={form.formState.errors.monthlyCost?.message}><input className={controlClass} {...form.register("monthlyCost")} /></Field>
+                <Field label="Currency"><select className={controlClass} {...form.register("currency")}>{CURRENCIES.map((item) => <option key={item}>{item}</option>)}</select></Field>
+              </>
+            )}
+            {commonMode ? <div className="md:col-span-2"><AllocationEditor products={productChoices} amountMinor={safeCommonMonthlyCost(form.watch("monthlyCost"))} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} /></div> : null}
             <DialogFooter>
-              <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
-              <Button disabled={pending} type="submit">{pending ? "Saving…" : "Save employee"}</Button>
+              <Button type="button" variant="secondary" onClick={() => { setOpen(false); setEditingCommon(false); setEditingCommonRecord(null); }}>Cancel</Button>
+              <Button disabled={pending} type="submit">{pending ? "Saving…" : commonMode ? "Save common employees" : "Save employee"}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -444,7 +599,7 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
                 <tr key={line.id} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3">{line.employeeCode}</td>
                   <td className="px-3 py-3 font-medium">{line.name}</td>
-                  <td className="px-3 py-3">{line.designation}</td>
+                  <td className="px-3 py-3">{line.team === "Common" ? "—" : line.designation}</td>
                   <td className="px-3 py-3">{productName(line.productId)}</td>
                   <td className="px-3 py-3">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{formatMoney(line.amountMinor, line.currency)}</td>
@@ -468,4 +623,13 @@ function previous(period: string) {
   const [year, month] = period.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 2, 1));
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function safeCommonMonthlyCost(monthlyCost: string): number | null {
+  try {
+    const amountMinor = parseMoneyToMinor(monthlyCost);
+    return amountMinor < 0 ? null : amountMinor;
+  } catch {
+    return null;
+  }
 }

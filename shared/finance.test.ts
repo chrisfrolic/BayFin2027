@@ -222,6 +222,163 @@ describe("period summary", () => {
     });
     expect(summary.reconciliationWarnings.some((warning) => warning.includes("exceed"))).toBe(true);
   });
+
+  it("counts common headcount once and allocates the common cost across products", () => {
+    const summary = buildPeriodSummary({
+      productIds: ["bayengage", "bayrewards"],
+      activeProductCount: 2,
+      accrueUnallocatedEmployees: false,
+      revenues: [],
+      expenses: [],
+      infrastructure: [],
+      employees: [
+        { id: "emp-01", employmentStatus: "active", monthlyCostMinor: 100_000 },
+        { id: "common_USD_2026-12", employmentStatus: "active", monthlyCostMinor: 200_000, headcount: 4 },
+      ],
+      employeeAllocations: [
+        { id: "emp-01_2026-12", employeeId: "emp-01", monthlyCostMinor: 100_000, allocations: [{ productId: "bayengage", amountMinor: 100_000 }] },
+        {
+          id: "common_USD_2026-12",
+          employeeId: "common_USD_2026-12",
+          monthlyCostMinor: 200_000,
+          allocations: [
+            { productId: "bayengage", amountMinor: 120_000 },
+            { productId: "bayrewards", amountMinor: 80_000 },
+          ],
+        },
+      ],
+    });
+    expect(summary.employeeCount).toBe(5);
+    expect(summary.totalEmployeeCostMinor).toBe(300_000);
+    expect(summary.allocatedEmployeeCostMinor).toBe(300_000);
+    expect(summary.products.find((product) => product.productId === "bayengage")?.employeeCostMinor).toBe(220_000);
+    expect(summary.products.find((product) => product.productId === "bayrewards")?.employeeCostMinor).toBe(80_000);
+  });
+
+  it("adds 4 common employees to 56 individual employees without duplicating the common cost", () => {
+    const employees = Array.from({ length: 56 }, (_, index) => ({
+      id: `emp-${index + 1}`,
+      employmentStatus: "active" as const,
+      monthlyCostMinor: 0,
+    }));
+    const allocations = prepareAllocation({
+      amountMinor: 200_000,
+      method: "percentage",
+      rows: [
+        { productId: "bayengage", percentBps: 3_000 },
+        { productId: "bayrewards", percentBps: 2_000 },
+        { productId: "inboxeagle", percentBps: 3_000 },
+        { productId: "bayreviews", percentBps: 2_000 },
+      ],
+    });
+    expect(allocations).toEqual([
+      { productId: "bayengage", percentBps: 3_000, amountMinor: 60_000 },
+      { productId: "bayrewards", percentBps: 2_000, amountMinor: 40_000 },
+      { productId: "inboxeagle", percentBps: 3_000, amountMinor: 60_000 },
+      { productId: "bayreviews", percentBps: 2_000, amountMinor: 40_000 },
+    ]);
+    const summary = buildPeriodSummary({
+      productIds: ["bayengage", "bayreviews", "bayrewards", "cuezoe", "inboxeagle"],
+      activeProductCount: 5,
+      accrueUnallocatedEmployees: false,
+      revenues: [],
+      expenses: [],
+      infrastructure: [],
+      employees: [
+        ...employees,
+        { id: "USD_2026-12", employmentStatus: "active", monthlyCostMinor: 200_000, headcount: 4 },
+      ],
+      employeeAllocations: [
+        { id: "USD_2026-12", employeeId: "USD_2026-12", monthlyCostMinor: 200_000, allocations },
+      ],
+    });
+    expect(summary.employeeCount).toBe(60);
+    expect(summary.totalEmployeeCostMinor).toBe(200_000);
+    expect(summary.allocatedEmployeeCostMinor).toBe(200_000);
+    expect(summary.products.find((product) => product.productId === "bayengage")?.employeeCostMinor).toBe(60_000);
+    expect(summary.products.find((product) => product.productId === "bayrewards")?.employeeCostMinor).toBe(40_000);
+    expect(summary.products.find((product) => product.productId === "inboxeagle")?.employeeCostMinor).toBe(60_000);
+    expect(summary.products.find((product) => product.productId === "bayreviews")?.employeeCostMinor).toBe(40_000);
+    expect(summary.products.find((product) => product.productId === "cuezoe")?.employeeCostMinor).toBe(0);
+    expect(productView(summary, "bayengage").employeeCostMinor).toBe(60_000);
+    expect(() => prepareAllocation({
+      amountMinor: 200_000,
+      method: "percentage",
+      rows: [
+        { productId: "bayengage", percentBps: 3_000 },
+        { productId: "bayrewards", percentBps: 2_000 },
+      ],
+    })).toThrow(/100%/);
+  });
+
+  it("allocates the common monthly cost directly without multiplying by headcount", () => {
+    const allocations = prepareAllocation({
+      amountMinor: 302_400,
+      method: "percentage",
+      rows: [
+        { productId: "bayengage", percentBps: 4_500 },
+        { productId: "bayreviews", percentBps: 2_000 },
+        { productId: "bayrewards", percentBps: 1_000 },
+        { productId: "cuezoe", percentBps: 1_500 },
+        { productId: "inboxeagle", percentBps: 1_000 },
+      ],
+    });
+    expect(allocations).toEqual([
+      { productId: "bayengage", percentBps: 4_500, amountMinor: 136_080 },
+      { productId: "bayreviews", percentBps: 2_000, amountMinor: 60_480 },
+      { productId: "bayrewards", percentBps: 1_000, amountMinor: 30_240 },
+      { productId: "cuezoe", percentBps: 1_500, amountMinor: 45_360 },
+      { productId: "inboxeagle", percentBps: 1_000, amountMinor: 30_240 },
+    ]);
+    expect(allocations.reduce((sum, slice) => sum + slice.amountMinor, 0)).toBe(302_400);
+    const summary = buildPeriodSummary({
+      productIds: ["bayengage", "bayreviews", "bayrewards", "cuezoe", "inboxeagle"],
+      activeProductCount: 5,
+      accrueUnallocatedEmployees: false,
+      revenues: [],
+      expenses: [],
+      infrastructure: [],
+      employees: [
+        { id: "USD_2026-12", employmentStatus: "active", monthlyCostMinor: 302_400, headcount: 4 },
+      ],
+      employeeAllocations: [
+        { id: "USD_2026-12", employeeId: "USD_2026-12", monthlyCostMinor: 302_400, allocations },
+      ],
+    });
+    expect(summary.employeeCount).toBe(4);
+    expect(summary.totalEmployeeCostMinor).toBe(302_400);
+    expect(summary.products.find((product) => product.productId === "bayengage")?.employeeCostMinor).toBe(136_080);
+    expect(summary.products.find((product) => product.productId === "bayreviews")?.employeeCostMinor).toBe(60_480);
+    expect(summary.products.find((product) => product.productId === "bayrewards")?.employeeCostMinor).toBe(30_240);
+    expect(summary.products.find((product) => product.productId === "cuezoe")?.employeeCostMinor).toBe(45_360);
+    expect(summary.products.find((product) => product.productId === "inboxeagle")?.employeeCostMinor).toBe(30_240);
+  });
+
+  it("includes every common team once in headcount, company cost, and product shares", () => {
+    const summary = buildPeriodSummary({
+      productIds: ["bayengage", "bayreviews"],
+      activeProductCount: 2,
+      accrueUnallocatedEmployees: false,
+      revenues: [],
+      expenses: [],
+      infrastructure: [],
+      employees: [
+        { id: "emp-01", employmentStatus: "active", monthlyCostMinor: 100_000 },
+        { id: "team-ops", employmentStatus: "active", monthlyCostMinor: 302_400, headcount: 4 },
+        { id: "team-deliverability", employmentStatus: "active", monthlyCostMinor: 211_500, headcount: 3 },
+      ],
+      employeeAllocations: [
+        { id: "emp-01_2026-12", employeeId: "emp-01", monthlyCostMinor: 100_000, allocations: [{ productId: "bayengage", amountMinor: 100_000 }] },
+        { id: "team-ops", employeeId: "team-ops", monthlyCostMinor: 302_400, allocations: [{ productId: "bayengage", amountMinor: 136_080 }, { productId: "bayreviews", amountMinor: 166_320 }] },
+        { id: "team-deliverability", employeeId: "team-deliverability", monthlyCostMinor: 211_500, allocations: [{ productId: "bayengage", amountMinor: 126_900 }, { productId: "bayreviews", amountMinor: 84_600 }] },
+      ],
+    });
+    expect(summary.employeeCount).toBe(8);
+    expect(summary.totalEmployeeCostMinor).toBe(613_900);
+    expect(summary.allocatedEmployeeCostMinor).toBe(613_900);
+    expect(summary.products.find((product) => product.productId === "bayengage")?.employeeCostMinor).toBe(362_980);
+    expect(summary.products.find((product) => product.productId === "bayreviews")?.employeeCostMinor).toBe(250_920);
+  });
 });
 
 describe("periods", () => {

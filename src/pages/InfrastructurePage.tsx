@@ -17,7 +17,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { INFRA_LABEL } from "@/lib/labels";
-import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead } from "@/lib/permissions";
+import { canWriteFinancials, hasCompanyAccess, isProductHead } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
 
@@ -38,7 +38,7 @@ export default function InfrastructurePage() {
   const { currency, period, productId } = useFilters();
   const client = useQueryClient();
   const company = profile ? hasCompanyAccess(profile) : false;
-  const writable = profile ? canWriteAssignedFinancials(profile) : false;
+  const writable = profile ? canWriteFinancials(profile.role) : false;
   const productHead = profile ? isProductHead(profile.role) : false;
   const usingParents = company && productId === "all";
   const [search, setSearch] = useState("");

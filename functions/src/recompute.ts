@@ -1,19 +1,31 @@
 import { getFirestore, type Firestore, type WriteBatch } from "firebase-admin/firestore";
-import { buildEmployeeCostLines, employeeCostLineBody } from "../../shared/employee-costs";
+import { buildEmployeeCostLines, commonEmployeeGroupName, employeeCostLineBody } from "../../shared/employee-costs";
 import { buildPeriodSummary, productView, summaryDocId, summaryInputFromPlain } from "../../shared/finance";
+
+interface CommonCostDoc {
+  name?: string;
+  headcount?: number;
+  monthlyCostMinor?: number;
+  allocations?: { productId: string; amountMinor: number; percentBps?: number }[];
+  illustrative?: boolean;
+}
 
 export async function recomputePeriod(currency: string, financialPeriod: string): Promise<void> {
   const db = getFirestore();
   const settings = await db.collection("settings").doc("app").get();
   if (settings.data()?.seedInProgress === true) return;
-  const [products, revenues, expenses, infrastructure, allocations, employees] = await Promise.all([
+  const [products, revenues, expenses, infrastructure, allocations, employees, commonSnap] = await Promise.all([
     db.collection("products").get(),
     db.collection("revenue").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("expenses").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("infrastructure_costs").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("employee_allocations").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("employees").get(),
+    db.collection("common_employee_costs").get(),
   ]);
+  const commons = commonSnap.docs
+    .map((item) => ({ id: item.id, ...(item.data() as CommonCostDoc & { currency?: string; financialPeriod?: string }) }))
+    .filter((item) => item.currency === currency && item.financialPeriod === financialPeriod && (item.headcount ?? 0) > 0);
   const productRows = products.docs.map((item) => ({ id: item.id, ...(item.data() as { status: string; archived: boolean }) }));
   const revenueRows = revenues.docs.map((item) => ({ id: item.id, ...(item.data() as { productId: string; amountMinor: number; status: "posted" | "void" }) }));
   const expenseRows = expenses.docs.map((item) => {
@@ -28,10 +40,14 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
     const data = item.data() as { employeeId: string; monthlyCostMinor: number; allocations: { productId: string; amountMinor: number }[] };
     return { id: item.id, employeeId: data.employeeId, monthlyCostMinor: data.monthlyCostMinor, allocations: data.allocations ?? [] };
   });
-  const employeeRows = employees.docs.map((item) => {
+  const employeeRows: { id: string; employmentStatus: "active" | "inactive"; monthlyCostMinor: number; headcount?: number }[] = employees.docs.map((item) => {
     const data = item.data() as { employmentStatus: "active" | "inactive"; monthlyCostMinor: number };
     return { id: item.id, employmentStatus: data.employmentStatus, monthlyCostMinor: data.monthlyCostMinor };
   });
+  for (const common of commons) {
+    employeeRows.push({ id: common.id, employmentStatus: "active", monthlyCostMinor: common.monthlyCostMinor ?? 0, headcount: common.headcount ?? 0 });
+    allocationRows.push({ id: common.id, employeeId: common.id, monthlyCostMinor: common.monthlyCostMinor ?? 0, allocations: common.allocations ?? [] });
+  }
   const body = buildPeriodSummary(summaryInputFromPlain({
     financialPeriod,
     products: productRows,
@@ -66,10 +82,11 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
     });
   }
   await batch.commit();
-  await syncEmployeeCostLines(db, currency, financialPeriod, allocations.docs.map((item) => {
+  const lineAllocations = allocations.docs.map((item) => {
     const data = item.data() as { employeeId: string; allocations: { productId: string; amountMinor: number; percentBps?: number }[]; illustrative?: boolean };
     return { id: item.id, employeeId: data.employeeId, allocations: data.allocations ?? [], illustrative: data.illustrative === true };
-  }), employees.docs.map((item) => {
+  });
+  const lineEmployees = employees.docs.map((item) => {
     const data = item.data() as { employeeCode?: string; name?: string; designation?: string; team?: string; employmentStatus: "active" | "inactive" };
     return {
       id: item.id,
@@ -79,7 +96,12 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
       team: data.team ?? "",
       employmentStatus: data.employmentStatus,
     };
-  }));
+  });
+  for (const common of commons) {
+    lineAllocations.push({ id: common.id, employeeId: common.id, allocations: common.allocations ?? [], illustrative: common.illustrative === true });
+    lineEmployees.push({ id: common.id, employeeCode: "", name: commonEmployeeGroupName(common.name), designation: `${common.headcount} employees`, team: "Common", employmentStatus: "active" });
+  }
+  await syncEmployeeCostLines(db, currency, financialPeriod, lineAllocations, lineEmployees);
 }
 
 async function syncEmployeeCostLines(

@@ -10,7 +10,7 @@ import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { categoryLabel } from "@/lib/labels";
 import { canAccessOperationsModules, employeeShareProductIds, hasCompanyAccess, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { getSummary, listCategories, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
+import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
 
 const REPORTS = [
   ["company", "Company financial summary"],
@@ -116,7 +116,7 @@ export default function ReportsPage() {
       }
       if (salaryRegisterVisible(profile, productId)) {
         const employees = await listEmployees();
-        return employees.map((employee) => ({
+        const rows = employees.map((employee) => ({
           "Employee ID": employee.employeeCode,
           Name: employee.name,
           Team: employee.team,
@@ -124,6 +124,19 @@ export default function ReportsPage() {
           "Monthly cost": majorUnits(employee.monthlyCostMinor),
           Currency: employee.currency,
         }));
+        const commons = await Promise.all(periods.map((item) => listCommonEmployeeCosts(currency, item)));
+        for (const team of commons.flat()) {
+          if (team.headcount < 1) continue;
+          rows.push({
+            "Employee ID": "",
+            Name: team.name,
+            Team: "Common",
+            Status: "active",
+            "Monthly cost": majorUnits(team.monthlyCostMinor),
+            Currency: team.currency,
+          });
+        }
+        return rows;
       }
       const shareIds = employeeShareProductIds(profile, productId);
       const shares = await Promise.all(periods.map((item) => listEmployeeCostLines(currency, item, shareIds)));
@@ -168,7 +181,7 @@ export default function ReportsPage() {
       </div>
       <div className="flex gap-2">
         <Button variant="secondary" disabled={rows.length === 0} onClick={() => exportCsv(`bayiq-${report}.csv`, rows)}>Export CSV</Button>
-        <Button variant="secondary" disabled={rows.length === 0} onClick={() => exportExcel(`bayiq-${report}.xlsx`, rows, "Report")}>Export Excel</Button>
+        <Button variant="secondary" disabled={rows.length === 0} onClick={() => void exportExcel(`bayiq-${report}.xlsx`, rows, "Report")}>Export Excel</Button>
       </div>
       {report === "employees" && !salaryRegisterVisible(profile, productId) ? <p className="text-sm text-[#667085]">Each row is the cost share for one product. Full monthly salaries are included only on the company-wide employee report for Admin and HR / Finance.</p> : null}
       {data.isLoading ? <LoadingBlock label="Building report…" /> : null}

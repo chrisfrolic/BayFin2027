@@ -35,6 +35,7 @@ export default function SettingsPage() {
         defaultCurrency: String(form.get("defaultCurrency") || "USD"),
         financialYearStartMonth: Number(form.get("financialYearStartMonth") || 1),
         sampleData: settings.data?.sampleData ?? false,
+        closedThroughPeriod: String(form.get("closedThroughPeriod") || ""),
       });
       await client.invalidateQueries({ queryKey: ["settings"] });
       toast.success("Settings saved");
@@ -68,6 +69,9 @@ export default function SettingsPage() {
             {Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{new Date(Date.UTC(2026, index, 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" })}</option>)}
           </select>
         </Field>
+        <Field label="Close books through">
+          <input name="closedThroughPeriod" className={controlClass} type="month" defaultValue={settings.data.closedThroughPeriod ?? ""} />
+        </Field>
         <div className="md:col-span-3"><Button disabled={pending} type="submit">{pending ? "Saving…" : "Save settings"}</Button></div>
       </form>
       <div className="grid gap-4 lg:grid-cols-2">
@@ -76,14 +80,14 @@ export default function SettingsPage() {
       </div>
       <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
         <h2 className="font-semibold">Access</h2>
-        <p className="mt-1 text-sm text-[#667085]">New sign-ins start as viewers with no products. Grant a role here. Product Heads manage their assigned products. Company payroll stays with Admin and HR / Finance.</p>
+        <p className="mt-1 text-sm text-[#667085]">New TargetBay accounts start as viewers with no products. Grant a role here. Product Heads manage their assigned products. Company payroll stays with Admin and HR / Finance.</p>
         <div className="mt-4 space-y-4">
           {(users.data ?? []).map((user) => (
             <form key={user.id} className="grid gap-3 border-t border-[#F2F4F7] pt-4 md:grid-cols-[1fr_180px_auto]" onSubmit={(event) => {
               event.preventDefault();
               const form = new FormData(event.currentTarget);
               const productIds = (products.data ?? []).filter((product) => form.get(`product-${product.id}`) === "on").map((product) => product.id);
-              void updateUserAccess({ ...user, role: String(form.get("role")) as Role, companyAccess: form.get("companyAccess") === "on", productIds, displayName: user.displayName }).then(() => {
+              void updateUserAccess({ ...user, role: String(form.get("role")) as Role, companyAccess: form.get("companyAccess") === "on", disabled: form.get("disabled") === "on", productIds, displayName: user.displayName }).then(() => {
                 toast.success(`Updated ${user.displayName}`);
                 return client.invalidateQueries({ queryKey: ["users"] });
               }).catch((error: unknown) => toast.error(errorMessage(error)));
@@ -100,6 +104,7 @@ export default function SettingsPage() {
               <div>
                 <select name="role" className={controlClass} defaultValue={user.role}>{ROLES.map((role) => <option key={role} value={role}>{ROLE_LABEL[role]}</option>)}</select>
                 <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" name="companyAccess" defaultChecked={user.companyAccess} /> Company-wide read</label>
+                <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" name="disabled" defaultChecked={user.disabled === true} /> Disabled</label>
               </div>
               <Button type="submit" variant="secondary">Save access</Button>
             </form>

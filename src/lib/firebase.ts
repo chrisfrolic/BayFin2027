@@ -1,4 +1,5 @@
 import { initializeApp, type FirebaseApp } from "firebase/app";
+import { initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import { connectAuthEmulator, getAuth, type Auth } from "firebase/auth";
 import { connectFirestoreEmulator, getFirestore, type Firestore } from "firebase/firestore";
 import { connectFunctionsEmulator, getFunctions, type Functions } from "firebase/functions";
@@ -22,9 +23,19 @@ let functions: Functions | null = null;
 
 if (firebaseConfigured) {
   app = initializeApp(firebaseConfig);
+  const appCheckKey = import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY;
+  if (typeof appCheckKey === "string" && appCheckKey.length > 0) {
+    if (typeof location !== "undefined" && (location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      (globalThis as typeof globalThis & { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+    }
+    initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(appCheckKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  }
   auth = getAuth(app);
   db = getFirestore(app);
-  functions = getFunctions(app);
+  functions = getFunctions(app, "asia-south1");
   const globalState = globalThis as typeof globalThis & { __bayiqEmulators?: boolean };
   if (usingEmulators && !globalState.__bayiqEmulators) {
     connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });

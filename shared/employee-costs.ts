@@ -24,6 +24,18 @@ export function employeeCostLineId(allocationId: string, productId: string): str
   return `${allocationId}_${productId}`;
 }
 
+/** Group name shown for the aggregate Common record. Older records without a name stay labeled Common. */
+export function commonEmployeeGroupName(name?: string | null): string {
+  const trimmed = name?.trim() ?? "";
+  return trimmed.length >= 2 ? trimmed.slice(0, 80) : "Common";
+}
+
+/** Stable identity for one Common team across months. Legacy records use their document id. */
+export function commonEmployeeTeamId(record: { id: string; teamId?: string | null }): string {
+  const teamId = record.teamId?.trim() ?? "";
+  return teamId.length > 0 ? teamId : record.id;
+}
+
 /**
  * One document per product share. Each document carries that product's amount and
  * its own percentage only, never the employee monthly total or another product's share.

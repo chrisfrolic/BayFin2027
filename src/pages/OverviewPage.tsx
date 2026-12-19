@@ -19,6 +19,7 @@ import { errorMessage } from "@/lib/utils";
 import {
   getSettings,
   getSummary,
+  listCommonEmployeeCosts,
   listAllocations,
   listEmployeeCostLines,
   listEmployees,
@@ -135,11 +136,15 @@ export default function OverviewPage() {
       if (categoryId === "employee_costs") {
         if (!canAccessOperationsModules(profile.role)) return [];
         if (canViewSalaries(profile.role) && productId === "all") {
-          const [allocations, employees] = await Promise.all([listAllocations(currency, period), listEmployees()]);
+          const [allocations, employees, commons] = await Promise.all([listAllocations(currency, period), listEmployees(), listCommonEmployeeCosts(currency, period)]);
           const employeeNames = new Map(employees.map((employee) => [employee.id, employee.name]));
-          return allocations.flatMap((allocation) =>
+          const rows = allocations.flatMap((allocation) =>
             allocation.allocations.map((slice) => ({ label: `${employeeNames.get(allocation.employeeId) ?? "Employee"} · ${productName(slice.productId)}`, amount: slice.amountMinor })),
           );
+          for (const team of commons) {
+            rows.push(...team.allocations.map((slice) => ({ label: `${team.name} · ${productName(slice.productId)}`, amount: slice.amountMinor })));
+          }
+          return rows;
         }
         const ids = employeeShareProductIds(profile, productId);
         if (ids.length === 0) return [{ label: "Individual employee shares are limited to the assigned product team.", amount: 0 }];

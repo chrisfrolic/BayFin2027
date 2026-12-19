@@ -291,7 +291,7 @@ export default function ExpensesPage() {
       <div className="flex flex-wrap items-center gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search expenses" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-expenses-${period}.csv`, exportRows)}>Export CSV</Button>
-        <Button variant="secondary" onClick={() => exportExcel(`bayiq-expenses-${period}.xlsx`, exportRows, "Expenses")}>Export Excel</Button>
+        <Button variant="secondary" onClick={() => void exportExcel(`bayiq-expenses-${period}.xlsx`, exportRows, "Expenses")}>Export Excel</Button>
         {writable && (usingParents || productHead) ? <Button onClick={() => start()}>Add expense</Button> : null}
         {writable && !usingParents && !productHead ? <span className="text-sm text-[#667085]">Choose All products to edit shared expenses.</span> : null}
         {!writable ? <span className="text-sm text-[#667085]">Read only</span> : null}

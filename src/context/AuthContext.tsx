@@ -1,8 +1,9 @@
 import { onAuthStateChanged, signOut, type User } from "firebase/auth";
-import { doc, getDoc, onSnapshot, setDoc } from "firebase/firestore";
+import { doc, getDoc, onSnapshot } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { normalizeRole, type UserProfile } from "@shared/types";
-import { auth, database } from "@/lib/firebase";
+import { auth, database, functions } from "@/lib/firebase";
 
 interface AuthState {
   user: User | null;
@@ -37,19 +38,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         reference,
         (snapshot) => {
           if (!snapshot.exists()) {
-            const created: Omit<UserProfile, "id"> = {
-              email: next.email ?? "",
-              displayName: next.displayName || next.email || "User",
-              role: "viewer",
-              productIds: [],
-              companyAccess: false,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            };
-            void setDoc(reference, created).catch(() => setLoading(false));
+            setProfile(null);
+            setLoading(false);
             return;
           }
           const data = snapshot.data() as Omit<UserProfile, "id">;
+          if (data.disabled === true) {
+            setProfile(null);
+            setLoading(false);
+            if (auth) void signOut(auth);
+            return;
+          }
           setProfile({ id: snapshot.id, ...data, role: normalizeRole(data.role) });
           setLoading(false);
         },
@@ -70,6 +69,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       loading,
       signOutUser: async () => {
+        if (functions) {
+          try {
+            await httpsCallable(functions, "recordLogout")();
+          } catch {
+            // Logout must still complete if the audit function is unavailable.
+          }
+        }
         if (auth) await signOut(auth);
       },
     }),

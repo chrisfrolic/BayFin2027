@@ -11,22 +11,12 @@ import {
   writeBatch,
   type QueryConstraint,
 } from "firebase/firestore";
-import { buildEmployeeCostLines, employeeCostLineBody } from "@shared/employee-costs";
+import { commonEmployeeGroupName, commonEmployeeTeamId } from "@shared/employee-costs";
 import { buildRecurringOccurrence, isRecurringSource, normalizeCostType, normalizeRecurrenceStatus, periodsToGenerate, recurringOccurrenceId, seriesFromExpense } from "@shared/recurring-expenses";
-import {
-  buildPeriodSummary,
-  prepareAllocation,
-  productView,
-  summaryDocId,
-  summaryInputFromPlain,
-  type LedgerEmployee,
-  type LedgerEmployeeAllocation,
-  type LedgerExpense,
-  type LedgerInfrastructure,
-  type LedgerRevenue,
-} from "@shared/finance";
-import { normalizeRole, type AppSettings, type Category, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
-import { auth, database } from "@/lib/firebase";
+import { prepareAllocation, summaryDocId } from "@shared/finance";
+import { normalizeRole, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
+import { httpsCallable } from "firebase/functions";
+import { auth, database, functions } from "@/lib/firebase";
 import { currentPeriod, shiftPeriod } from "@shared/periods";
 import { canViewProductEmployeeShares } from "@/lib/permissions";
 import { slugify } from "@/lib/utils";
@@ -46,8 +36,17 @@ async function readFiltered<T extends { id: string }>(name: string, constraints:
 }
 
 export async function listProducts(): Promise<Product[]> {
-  const items = await readFiltered<Product>("products", []);
-  return items.sort((a, b) => a.name.localeCompare(b.name));
+  const profile = await currentProfile();
+  if (!profile) return [];
+  if (profile.role === "admin" || profile.role === "hr_finance" || profile.companyAccess) {
+    const items = await readFiltered<Product>("products", []);
+    return items.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  const items = await Promise.all(profile.productIds.map(async (productId) => {
+    const snap = await getDoc(doc(database(), "products", productId));
+    return snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<Product, "id">) }) : null;
+  }));
+  return items.filter((item): item is Product => item != null).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function saveProduct(input: Omit<Product, "createdAt" | "updatedAt"> & { createdAt?: string }, actor: string): Promise<void> {
@@ -87,6 +86,7 @@ export async function saveCategory(
   kind: "revenue_categories" | "expense_categories",
   input: { id?: string; name: string; sortOrder: number; active: boolean },
 ): Promise<void> {
+  await requireAdminProfile();
   const id = input.id ?? doc(collection(database(), kind)).id;
   const existing = input.id ? await getDoc(doc(database(), kind, id)) : null;
   await setDoc(doc(database(), kind, id), {
@@ -101,13 +101,20 @@ export async function saveCategory(
 export async function getSettings(): Promise<AppSettings> {
   const snap = await getDoc(doc(database(), "settings", "app"));
   if (!snap.exists()) {
-    return { companyName: "TargetBay", defaultCurrency: "USD", financialYearStartMonth: 1, sampleData: false };
+    return { companyName: "TargetBay", defaultCurrency: "USD", financialYearStartMonth: 1, sampleData: false, closedThroughPeriod: "" };
   }
   return snap.data() as AppSettings;
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
-  await setDoc(doc(database(), "settings", "app"), settings);
+  await requireAdminProfile();
+  await setDoc(doc(database(), "settings", "app"), {
+    companyName: settings.companyName,
+    defaultCurrency: settings.defaultCurrency,
+    financialYearStartMonth: settings.financialYearStartMonth,
+    sampleData: settings.sampleData,
+    closedThroughPeriod: settings.closedThroughPeriod ?? "",
+  });
 }
 
 export async function listUsers(): Promise<UserProfile[]> {
@@ -116,11 +123,13 @@ export async function listUsers(): Promise<UserProfile[]> {
 }
 
 export async function updateUserAccess(user: UserProfile): Promise<void> {
+  await requireAdminProfile();
   await updateDoc(doc(database(), "users", user.id), {
     displayName: user.displayName.trim(),
     role: normalizeRole(user.role),
     productIds: user.productIds,
     companyAccess: user.companyAccess,
+    disabled: user.disabled === true,
     updatedAt: new Date().toISOString(),
   });
 }
@@ -131,6 +140,7 @@ async function currentProfile(): Promise<UserProfile | null> {
   const snap = await getDoc(doc(database(), "users", uid));
   if (!snap.exists()) return null;
   const data = snap.data() as Omit<UserProfile, "id">;
+  if (data.disabled === true) return null;
   return { id: snap.id, ...data, role: normalizeRole(data.role) };
 }
 
@@ -336,17 +346,8 @@ function expenseLines(input: ExpenseWrite, payload: Omit<ExpenseRecord, "id">): 
   }));
 }
 
-async function writeExpenseAudit(expenseId: string, action: string, actor: string, scope: string, financialPeriod: string, productIds: string[]): Promise<void> {
-  if (productIds.length === 0) return;
-  await setDoc(doc(collection(database(), "expense_audit")), {
-    expenseId,
-    action,
-    actor,
-    at: new Date().toISOString(),
-    scope,
-    financialPeriod,
-    productIds,
-  });
+async function writeExpenseAudit(_expenseId: string, _action: string, _actor: string, _scope: string, _financialPeriod: string, _productIds: string[]): Promise<void> {
+  return;
 }
 
 export async function saveExpense(input: ExpenseWrite & { applyScope?: "month" | "future" | "copy" }, actor: string): Promise<void> {
@@ -678,6 +679,76 @@ export async function voidInfrastructure(record: InfrastructureCost): Promise<vo
   await recomputePeriod(record.currency, record.financialPeriod);
 }
 
+export function commonEmployeeCostId(currency: string, period: string): string {
+  return `${currency}_${period}`;
+}
+
+function normalizeCommonEmployeeCost(id: string, data: Omit<CommonEmployeeCost, "id">): CommonEmployeeCost {
+  return {
+    id,
+    ...data,
+    teamId: commonEmployeeTeamId({ id, teamId: data.teamId }),
+    name: commonEmployeeGroupName(data.name),
+  };
+}
+
+export async function listCommonEmployeeCosts(currency: string, period: string): Promise<CommonEmployeeCost[]> {
+  await requireOperationsProfile();
+  const items = await readFiltered<CommonEmployeeCost>("common_employee_costs", []);
+  return items
+    .filter((item) => item.currency === currency && item.financialPeriod === period)
+    .map((item) => normalizeCommonEmployeeCost(item.id, item))
+    .filter((item) => item.headcount > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function getCommonEmployeeCost(currency: string, period: string): Promise<CommonEmployeeCost | null> {
+  const items = await listCommonEmployeeCosts(currency, period);
+  return items[0] ?? null;
+}
+
+export async function saveCommonEmployeeCost(input: Omit<CommonEmployeeCost, "updatedAt" | "allocationTotalMinor" | "productIds" | "unitCostMinor" | "teamId"> & { teamId?: string }, actor: string): Promise<void> {
+  await requireOperationsProfile();
+  if (!Number.isInteger(input.headcount) || input.headcount < 1) throw new Error("Enter the number of common employees.");
+  if (input.monthlyCostMinor < 0) throw new Error("Employee cost cannot be negative.");
+  const name = commonEmployeeGroupName(input.name);
+  if ((input.name ?? "").trim().length < 2) throw new Error("Enter a group name.");
+  const monthlyCostMinor = input.monthlyCostMinor;
+  const allocations = prepareAllocation({
+    amountMinor: monthlyCostMinor,
+    method: "percentage",
+    rows: input.allocations.map((slice) => ({ productId: slice.productId, percentBps: slice.percentBps })),
+  });
+  const now = new Date().toISOString();
+  const requestedId = input.id.trim();
+  const id = requestedId || newId("common_employee_costs");
+  const existing = requestedId ? await getDoc(doc(database(), "common_employee_costs", requestedId)) : null;
+  if (requestedId && existing?.exists()) {
+    const current = existing.data() as { financialPeriod?: string; currency?: string; teamId?: string };
+    if (current.financialPeriod !== input.financialPeriod || current.currency !== input.currency) {
+      throw new Error("This Common team belongs to a different month or currency.");
+    }
+  }
+  const teamId = commonEmployeeTeamId({ id, teamId: input.teamId || (existing?.exists() ? (existing.data() as { teamId?: string }).teamId : "") });
+  await setDoc(doc(database(), "common_employee_costs", id), {
+    teamId,
+    financialPeriod: input.financialPeriod,
+    currency: input.currency,
+    name,
+    headcount: input.headcount,
+    unitCostMinor: monthlyCostMinor,
+    monthlyCostMinor,
+    allocations,
+    allocationTotalMinor: allocations.reduce((sum, slice) => sum + slice.amountMinor, 0),
+    productIds: [...new Set(allocations.map((slice) => slice.productId))],
+    illustrative: input.illustrative,
+    createdAt: existing?.exists() ? ((existing.data() as { createdAt?: string }).createdAt ?? input.createdAt ?? now) : (input.createdAt || now),
+    updatedAt: now,
+    createdBy: existing?.exists() ? ((existing.data() as { createdBy?: string }).createdBy ?? input.createdBy ?? actor) : (input.createdBy || actor),
+  });
+  await recomputePeriod(input.currency, input.financialPeriod);
+}
+
 export async function listEmployees(): Promise<Employee[]> {
   await requireOperationsProfile();
   const items = await readFiltered<Employee>("employees", []);
@@ -774,41 +845,6 @@ async function refreshEmployeeShareProfiles(employee: Employee): Promise<void> {
   }
 }
 
-async function syncEmployeeCostLines(currency: string, period: string, allocations: EmployeeAllocation[], employees: Employee[]): Promise<void> {
-  const people = new Map(employees.map((employee) => [employee.id, employee]));
-  const desired = new Map<string, Omit<EmployeeCostLine, "id">>();
-  for (const allocation of allocations) {
-    const employee = people.get(allocation.employeeId);
-    if (!employee || employee.name.trim().length < 2) continue;
-    for (const line of buildEmployeeCostLines({
-      allocationId: allocation.id,
-      employee,
-      financialPeriod: period,
-      currency,
-      allocations: allocation.allocations,
-      illustrative: allocation.illustrative,
-      status: "posted",
-    })) {
-      desired.set(line.id, employeeCostLineBody(line));
-    }
-  }
-  const existing = await readMonth<EmployeeCostLine>("employee_cost_lines", currency, period);
-  const operations: { id: string; data?: Omit<EmployeeCostLine, "id"> }[] = [];
-  for (const [id, data] of desired) operations.push({ id, data });
-  for (const line of existing) {
-    if (!desired.has(line.id)) operations.push({ id: line.id });
-  }
-  for (let index = 0; index < operations.length; index += 400) {
-    const batch = writeBatch(database());
-    for (const operation of operations.slice(index, index + 400)) {
-      const reference = doc(database(), "employee_cost_lines", operation.id);
-      if (operation.data) batch.set(reference, operation.data);
-      else batch.delete(reference);
-    }
-    await batch.commit();
-  }
-}
-
 export async function saveAllocation(input: Omit<EmployeeAllocation, "updatedAt" | "allocationTotalMinor">, actor: string, recompute = true): Promise<void> {
   await requireOperationsProfile();
   const now = new Date().toISOString();
@@ -862,7 +898,28 @@ export async function carryForwardAllocations(currency: string, from: string, to
     );
     created += 1;
   }
-  if (created > 0) await recomputePeriod(currency, to);
+  const [previousCommon, currentCommon] = await Promise.all([listCommonEmployeeCosts(currency, from), listCommonEmployeeCosts(currency, to)]);
+  const currentTeamIds = new Set(currentCommon.map((item) => commonEmployeeTeamId(item)));
+  for (const team of previousCommon) {
+    if (currentTeamIds.has(commonEmployeeTeamId(team))) continue;
+    await saveCommonEmployeeCost({
+      id: "",
+      teamId: commonEmployeeTeamId(team),
+      financialPeriod: to,
+      currency,
+      name: commonEmployeeGroupName(team.name),
+      headcount: team.headcount,
+      monthlyCostMinor: team.monthlyCostMinor,
+      allocations: team.allocations,
+      illustrative: false,
+      createdAt: new Date().toISOString(),
+      createdBy: actor,
+    }, actor);
+    created += 1;
+  }
+  if (created > 0) {
+    await recomputePeriod(currency, to);
+  }
   return created;
 }
 
@@ -907,83 +964,43 @@ export async function recomputePeriod(currency: string, period: string): Promise
       updatedAt: new Date().toISOString(),
     };
   }
-  const [products, revenues, expenses, infrastructure, employeeAllocations, employees] = await Promise.all([
-    listProducts(),
-    readMonth<RevenueRecord>("revenue", currency, period),
-    readMonth<ExpenseRecord>("expenses", currency, period),
-    readMonth<InfrastructureCost>("infrastructure_costs", currency, period),
-    readMonth<EmployeeAllocation>("employee_allocations", currency, period),
-    listEmployees(),
-  ]);
-  const body = buildPeriodSummary(
-    summaryInputFromPlain({
-      financialPeriod: period,
-      products,
-      revenues: revenues as LedgerRevenue[],
-      expenses: expenses.map((expense) => ({
-        id: expense.id,
-        amountMinor: expense.amountMinor,
-        categoryId: expense.categoryId,
-        status: expense.status,
-        allocations: expense.allocations,
-      })) satisfies LedgerExpense[],
-      infrastructure: infrastructure.map((item) => ({
-        id: item.id,
-        amountMinor: item.amountMinor,
-        infraCategory: item.infraCategory,
-        status: item.status,
-        allocations: item.allocations,
-      })) satisfies LedgerInfrastructure[],
-      employeeAllocations: employeeAllocations.map((allocation) => ({
-        id: allocation.id,
-        employeeId: allocation.employeeId,
-        monthlyCostMinor: allocation.monthlyCostMinor,
-        allocations: allocation.allocations,
-      })) satisfies LedgerEmployeeAllocation[],
-      employees: employees.map((employee) => ({
-        id: employee.id,
-        employmentStatus: employee.employmentStatus,
-        monthlyCostMinor: employee.monthlyCostMinor,
-      })) satisfies LedgerEmployee[],
-    }),
-  );
-  const posted = [...revenues, ...expenses, ...infrastructure].filter((record) => record.status === "posted");
-  const illustrative = posted.length > 0 && posted.every((record) => record.illustrative) && employeeAllocations.every((allocation) => allocation.illustrative);
-  const updatedAt = new Date().toISOString();
-  const company = {
-    ...body,
+  if (!functions) throw new Error("Firebase Functions are not configured.");
+  await httpsCallable(functions, "recomputePeriodCallable")({ currency, period });
+  const refreshed = await getSummary(currency, period, null);
+  if (refreshed) return refreshed;
+  return {
+    id: summaryDocId(currency, period, null),
+    revenueMinor: 0,
+    expenseMinor: 0,
+    employeeCostMinor: 0,
+    infrastructureCostMinor: 0,
+    otherExpenseMinor: 0,
+    unallocatedExpenseMinor: 0,
+    netContributionMinor: 0,
+    marginBps: null,
+    expenseRatioBps: null,
+    activeProductCount: 0,
+    employeeCount: 0,
+    activeEmployeeCount: 0,
+    totalEmployeeCostMinor: 0,
+    allocatedEmployeeCostMinor: 0,
+    unallocatedEmployeeCostMinor: 0,
+    allocationCompletionBps: null,
+    infraByCategory: [],
+    expenseByCategory: [],
+    products: [],
+    reconciliationWarnings: [],
     currency,
     financialPeriod: period,
-    scope: "company" as const,
+    scope: "company",
     productId: null,
-    illustrative,
-    updatedAt,
+    illustrative: false,
+    updatedAt: new Date().toISOString(),
   };
-  const documents: { id: string; data: Record<string, unknown> }[] = [{ id: summaryDocId(currency, period, null), data: company }];
-  for (const product of products) {
-    documents.push({
-      id: summaryDocId(currency, period, product.id),
-      data: {
-        ...productView(body, product.id),
-        currency,
-        financialPeriod: period,
-        scope: "product",
-        productId: product.id,
-        illustrative,
-        updatedAt,
-      },
-    });
-  }
-  for (let index = 0; index < documents.length; index += 400) {
-    const batch = writeBatch(database());
-    for (const item of documents.slice(index, index + 400)) batch.set(doc(database(), "financial_summaries", item.id), item.data);
-    await batch.commit();
-  }
-  await syncEmployeeCostLines(currency, period, employeeAllocations, employees);
-  return { id: documents[0].id, ...(company as Omit<FinancialSummary, "id">) };
 }
 
 export async function deleteIllustrativeData(): Promise<number> {
+  await requireAdminProfile();
   const names = [
     "products",
     "revenue",

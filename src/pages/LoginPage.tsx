@@ -1,19 +1,34 @@
-import { GoogleAuthProvider, signInWithEmailAndPassword, signInWithPopup } from "firebase/auth";
+import { GoogleAuthProvider, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup } from "firebase/auth";
 import { useState, type FormEvent } from "react";
 import { Navigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
-import { auth, usingEmulators } from "@/lib/firebase";
+import { httpsCallable } from "firebase/functions";
+import { auth, functions, usingEmulators } from "@/lib/firebase";
 import { controlClass, errorMessage } from "@/lib/utils";
 
 export default function LoginPage() {
-  const { user, profile, loading } = useAuth();
+  const { user, profile, loading, signOutUser } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
 
   if (!loading && user && profile) return <Navigate to="/" replace />;
+  if (!loading && user && !profile) {
+    return (
+      <div className="grid min-h-screen place-items-center p-6 text-center">
+        <div>
+          <h1 className="text-xl font-semibold">Account access is pending</h1>
+          <p className="mt-2 text-sm text-[#667085]">Ask an administrator to finish provisioning this TargetBay account.</p>
+          <Button className="mt-4" type="button" variant="secondary" onClick={() => void signOutUser()}>
+            Sign out
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -22,6 +37,27 @@ export default function LoginPage() {
     setError("");
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
+    } catch (caught) {
+      setError(errorMessage(caught));
+      if (functions) {
+        void httpsCallable(functions, "recordFailedLogin")({ email: email.trim() }).catch(() => undefined);
+      }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function resetPassword() {
+    if (!auth || !email.trim()) {
+      setError("Enter your email to reset the password.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    setResetSent(false);
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setResetSent(true);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -73,12 +109,16 @@ export default function LoginPage() {
             <input className={`${controlClass} mt-1.5`} type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
           </label>
           {error ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
+          {resetSent ? <p className="mt-3 text-sm text-[#667085]">If that account exists, a reset email is on the way.</p> : null}
           <Button className="mt-5 w-full" type="submit" disabled={pending}>
             {pending ? "Signing in…" : "Sign in"}
           </Button>
           <Button className="mt-2 w-full" type="button" variant="secondary" disabled={pending} onClick={() => void google()}>
             Continue with Google
           </Button>
+          <button className="mt-3 w-full text-sm text-[#6D28D9]" type="button" disabled={pending} onClick={() => void resetPassword()}>
+            Forgot password
+          </button>
         </form>
       </section>
     </div>

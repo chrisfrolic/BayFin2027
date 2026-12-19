@@ -42,6 +42,7 @@ export interface LedgerEmployee {
   id: string;
   employmentStatus: "active" | "inactive";
   monthlyCostMinor: number;
+  headcount?: number;
 }
 
 export interface SummaryInput {
@@ -396,8 +397,8 @@ export function buildPeriodSummary(input: SummaryInput): SummaryBody {
     marginBps: ratioBps(netContributionMinor, revenueMinor),
     expenseRatioBps: ratioBps(expenseMinor, revenueMinor),
     activeProductCount: input.activeProductCount,
-    employeeCount: input.employees.length,
-    activeEmployeeCount: input.employees.filter((employee) => employee.employmentStatus === "active").length,
+    employeeCount: input.employees.reduce((sum, employee) => sum + employeeHeadcount(employee), 0),
+    activeEmployeeCount: input.employees.filter((employee) => employee.employmentStatus === "active").reduce((sum, employee) => sum + employeeHeadcount(employee), 0),
     totalEmployeeCostMinor,
     allocatedEmployeeCostMinor,
     unallocatedEmployeeCostMinor,
@@ -407,6 +408,10 @@ export function buildPeriodSummary(input: SummaryInput): SummaryBody {
     products: figures,
     reconciliationWarnings: warnings,
   };
+}
+
+function employeeHeadcount(employee: LedgerEmployee): number {
+  return Number.isInteger(employee.headcount) && (employee.headcount ?? 0) > 0 ? employee.headcount ?? 1 : 1;
 }
 
 function postedUnique<T extends { id: string; status: "posted" | "void" }>(rows: T[], label: string, warnings: string[]): T[] {
