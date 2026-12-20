@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { prepareAllocation } from "./finance";
-import { allocationSliceForProduct, buildEmployeeCostLines, commonCostLineDesignation, commonEmployeeGroupName, commonEmployeeTeamId, employeeAllocatedToProduct, employeeCostLineBody, visibleEmployeeCostDesignation } from "./employee-costs";
+import { allocationSliceForProduct, buildEmployeeCostLines, commonCostLineDesignation, commonEmployeeGroupName, commonEmployeeTeamId, compareEmployeeCostNames, employeeAllocatedToProduct, employeeCostLineBody, visibleEmployeeCostDesignation } from "./employee-costs";
 import type { EmployeeAllocation } from "./types";
 
 const employee = {
@@ -96,6 +96,11 @@ describe("employee cost shares", () => {
     expect(commonEmployeeGroupName("  Shared Resources  ")).toBe("Shared Resources");
     expect(commonEmployeeGroupName("")).toBe("Common");
     expect(commonEmployeeGroupName(undefined)).toBe("Common");
+  });
+
+  it("sorts employee and Common team names alphabetically without regard to case", () => {
+    const names = ["Team CS", "akhila", "Althaf", "team Deliverability", "Arun"];
+    expect([...names].sort(compareEmployeeCostNames)).toEqual(["akhila", "Althaf", "Arun", "Team CS", "team Deliverability"]);
   });
 
   it("keeps a stable common team id across months", () => {

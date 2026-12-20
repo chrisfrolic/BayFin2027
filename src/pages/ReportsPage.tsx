@@ -9,7 +9,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { categoryLabel } from "@/lib/labels";
-import { canAccessOperationsModules, canViewCommonHeadcount, employeeShareProductIds, hasCompanyAccess, salaryRegisterVisible } from "@/lib/permissions";
+import { canAccessOperationsModules, canViewCommonHeadcount, canViewCompanyInfrastructure, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
 
@@ -88,31 +88,56 @@ export default function ReportsPage() {
           Description: record.description,
         }));
       }
-      if (report === "infrastructure" && !canAccessOperationsModules(profile.role)) return [];
       if (report === "employees" && !canAccessOperationsModules(profile.role)) return [];
-      if (report === "expenses" || report === "infrastructure") {
-        if (!company) {
-          const ids = productId === "all" ? profile.productIds : [productId];
-          const groups = await Promise.all(periods.map((item) => (report === "expenses" ? listExpenseLines(currency, item, ids) : listInfrastructureLines(currency, item, ids))));
-          return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || ("categoryId" in record ? record.categoryId === categoryId : record.infraCategory === categoryId))).map((record) => ({
+      if (report === "infrastructure") {
+        if (canViewCompanyInfrastructure(profile.role)) {
+          const groups = await Promise.all(periods.map((item) => listInfrastructure(currency, item)));
+          return groups.flat().filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId)) && (categoryId === "all" || record.infraCategory === categoryId)).map((record) => ({
             Date: record.transactionDate,
             Period: record.financialPeriod,
             Name: record.name,
-            Category: "categoryId" in record ? categoryLabel(record.categoryId, names) : record.infraCategory,
+            Category: record.infraCategory,
+            Amount: majorUnits(record.amountMinor),
+            Currency: record.currency,
+            Products: record.productIds.map(productName).join(", "),
+          }));
+        }
+        const visible = hasCompanyAccess(profile) ? (await listProducts()).map((product) => product.id) : profile.productIds;
+        const ids = infrastructureLineProductIds(profile, productId, visible);
+        const groups = await Promise.all(periods.map((item) => listInfrastructureLines(currency, item, ids)));
+        return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.infraCategory === categoryId)).map((record) => ({
+          Date: record.transactionDate,
+          Period: record.financialPeriod,
+          Name: record.name,
+          Category: record.infraCategory,
+          Amount: majorUnits(record.amountMinor),
+          Currency: record.currency,
+          Products: productName(record.productId),
+        }));
+      }
+      if (report === "expenses") {
+        if (!company) {
+          const ids = productId === "all" ? profile.productIds : [productId];
+          const groups = await Promise.all(periods.map((item) => listExpenseLines(currency, item, ids)));
+          return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId)).map((record) => ({
+            Date: record.transactionDate,
+            Period: record.financialPeriod,
+            Name: record.name,
+            Category: categoryLabel(record.categoryId, names),
             Amount: majorUnits(record.amountMinor),
             Currency: record.currency,
             Products: productName(record.productId),
           }));
         }
-        const groups = await Promise.all(periods.map((item) => (report === "expenses" ? listExpenses(currency, item) : listInfrastructure(currency, item))));
-        return groups.flat().filter((record) => record.status === "posted" && (productId === "all" || ("productIds" in record && record.productIds.includes(productId))) && (categoryId === "all" || ("categoryId" in record ? record.categoryId === categoryId : record.infraCategory === categoryId))).map((record) => ({
+        const groups = await Promise.all(periods.map((item) => listExpenses(currency, item)));
+        return groups.flat().filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId)) && (categoryId === "all" || record.categoryId === categoryId)).map((record) => ({
           Date: record.transactionDate,
           Period: record.financialPeriod,
           Name: record.name,
-          Category: "categoryId" in record ? categoryLabel(record.categoryId, names) : record.infraCategory,
+          Category: categoryLabel(record.categoryId, names),
           Amount: majorUnits(record.amountMinor),
           Currency: record.currency,
-          Products: "productIds" in record ? record.productIds.map(productName).join(", ") : "",
+          Products: record.productIds.map(productName).join(", "),
         }));
       }
       if (salaryRegisterVisible(profile, productId)) {
@@ -168,7 +193,7 @@ export default function ReportsPage() {
       <div className="grid gap-3 rounded-2xl border border-[#E6E8EF] bg-white p-4 md:grid-cols-4">
         <label className="text-sm font-medium">Report
           <select className={`${controlClass} mt-1`} value={report} onChange={(event) => setReport(event.target.value as (typeof REPORTS)[number][0])}>
-            {REPORTS.filter(([value]) => canAccessOperationsModules(profile.role) || (value !== "employees" && value !== "infrastructure")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {REPORTS.filter(([value]) => value !== "employees" || canAccessOperationsModules(profile.role)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="text-sm font-medium">From

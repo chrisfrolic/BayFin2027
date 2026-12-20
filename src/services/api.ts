@@ -11,14 +11,14 @@ import {
   writeBatch,
   type QueryConstraint,
 } from "firebase/firestore";
-import { commonEmployeeGroupName, commonEmployeeTeamId } from "@shared/employee-costs";
+import { commonEmployeeGroupName, commonEmployeeTeamId, compareEmployeeCostNames } from "@shared/employee-costs";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeCostType, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, planRecurringFutureUpdate, recurringOccurrenceId, seriesFromExpense, seriesTemplateFromExpense } from "@shared/recurring-expenses";
 import { prepareAllocation, summaryDocId } from "@shared/finance";
 import { normalizeRole, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
 import { httpsCallable } from "firebase/functions";
 import { auth, database, functions } from "@/lib/firebase";
 import { currentPeriod } from "@shared/periods";
-import { canViewProductEmployeeShares } from "@/lib/permissions";
+import { canAccessInfrastructureCosts, canViewInfrastructureProduct, canViewProductEmployeeShares } from "@/lib/permissions";
 import { slugify } from "@/lib/utils";
 
 export interface AccessScope {
@@ -154,6 +154,12 @@ async function requireOperationsProfile(): Promise<UserProfile> {
   return profile;
 }
 
+async function requireInfrastructureReader(): Promise<UserProfile> {
+  const profile = await currentProfile();
+  if (!profile || !canAccessInfrastructureCosts(profile.role)) permissionDenied();
+  return profile;
+}
+
 async function requireAdminProfile(): Promise<UserProfile> {
   const profile = await currentProfile();
   if (!profile || profile.role !== "admin") permissionDenied();
@@ -267,6 +273,7 @@ async function loadOwnedParents<T extends { id: string; productIds?: string[] }>
 }
 
 export async function listExpenses(currency: string, period: string): Promise<ExpenseRecord[]> {
+  await ensureRecurringExpenses(currency, period).catch(() => 0);
   const profile = await currentProfile();
   if (profile?.role === "product_head") {
     const lines = await listExpenseLines(currency, period, profile.productIds);
@@ -278,6 +285,7 @@ export async function listExpenses(currency: string, period: string): Promise<Ex
 const expenseLineReads = new Map<string, Promise<ExpenseLine[]>>();
 
 export async function listExpenseLines(currency: string, period: string, productIds: string[]): Promise<ExpenseLine[]> {
+  await ensureRecurringExpenses(currency, period).catch(() => 0);
   const ids = [...new Set(productIds)].sort();
   const key = `${currency}|${period}|${ids.join(",")}`;
   const cached = expenseLineReads.get(key);
@@ -358,29 +366,21 @@ async function writeExpenseAudit(_expenseId: string, _action: string, _actor: st
   return;
 }
 
-export async function saveExpense(input: ExpenseWrite & { applyScope?: "month" | "future" | "copy" }, actor: string): Promise<void> {
+export async function saveExpense(input: ExpenseWrite, actor: string): Promise<void> {
   const now = new Date().toISOString();
-  const applyScope = input.applyScope ?? "month";
   const costType = normalizeCostType(input.costType);
-  const monthOverride = costType === "recurring" && applyScope === "month";
-  const draft: ExpenseWrite = { ...input, monthOverride: monthOverride || input.monthOverride === true };
+  const applyScope = costType === "recurring" ? "future" : "month";
+  const draft: ExpenseWrite = { ...input, monthOverride: false };
   const existingSnap = await getDoc(doc(database(), "expenses", input.id));
   const existing = existingSnap.exists() ? ({ id: existingSnap.id, ...(existingSnap.data() as Omit<ExpenseRecord, "id">) }) : null;
   const previousCurrency = existing?.currency ?? input.currency;
   const previousPeriod = existing?.financialPeriod ?? input.financialPeriod;
-  if (costType === "recurring" && applyScope === "future") {
+  const previousCostType = existing ? normalizeCostType(existing.costType) : costType;
+  if (costType === "recurring") {
     draft.series = seriesTemplateFromExpense({ ...draft, transactionDate: draft.transactionDate });
-    draft.monthOverride = false;
+    draft.recurringSourceId = existing?.recurringSourceId || draft.recurringSourceId || "";
   }
-  if (costType === "recurring" && applyScope === "month" && existing) {
-    if (!existing.recurringSourceId || existing.recurringSourceId === input.id) {
-      draft.recurrenceStatus = normalizeRecurrenceStatus(existing.recurrenceStatus, "recurring") || "active";
-      draft.series = existing.series ?? seriesTemplateFromExpense(existing);
-    } else if (existing.series) {
-      draft.series = existing.series;
-    }
-  }
-  const sourceId = (costType === "recurring" ? (draft.recurringSourceId || draft.id) : "") || "";
+  const sourceId = (costType === "recurring" || previousCostType === "recurring" ? (draft.recurringSourceId || existing?.recurringSourceId || draft.id) : "") || "";
   let previousStatus = "";
   let previousResumeMonth = draft.recurrenceResumeMonth ?? "";
   if (sourceId) {
@@ -389,24 +389,29 @@ export async function saveExpense(input: ExpenseWrite & { applyScope?: "month" |
     previousResumeMonth = sourceSnap.exists() ? String(sourceSnap.data()?.recurrenceResumeMonth ?? previousResumeMonth) : previousResumeMonth;
   }
   draft.recurrenceResumeMonth = previousResumeMonth;
-  if (costType === "recurring" && applyScope === "future" && payloadStatusActive(draft.recurrenceStatus) && (previousStatus === "stopped" || previousStatus === "paused")) {
+  if (costType === "recurring" && payloadStatusActive(draft.recurrenceStatus) && (previousStatus === "stopped" || previousStatus === "paused")) {
     draft.recurrenceResumeMonth = draft.financialPeriod;
-    draft.monthOverride = false;
   }
   const payload = expensePayload(draft, actor, now);
   await writeExpenseDocument({ id: input.id, ...payload }, input.previousLineIds ?? existing?.lineIds ?? [], actor, now);
   await writeExpenseAudit(input.id, input.createdAt ? "update" : "create", actor, applyScope, payload.financialPeriod, payload.productIds);
   const touched = new Set<string>([`${previousCurrency}|${previousPeriod}`, `${payload.currency}|${payload.financialPeriod}`]);
-  if (costType === "recurring" && applyScope === "future" && sourceId) {
+  if (previousCostType === "recurring" && costType === "one_time" && sourceId) {
+    const stopped = await stopRecurringFrom(sourceId, payload.financialPeriod, now);
+    for (const key of stopped) touched.add(key);
+  }
+  if (costType === "recurring" && sourceId) {
     const futureTouched = await applyRecurringFuture(sourceId, { id: input.id, ...payload }, actor, now);
     for (const key of futureTouched) touched.add(key);
     if (payload.recurrenceStatus === "active") {
       if (previousStatus === "stopped" || previousStatus === "paused") {
         await writeExpenseAudit(sourceId, "reactivated", actor, "future", payload.financialPeriod, payload.productIds);
       }
+      recurringEnsure.clear();
       await ensureRecurringExpenses(payload.series?.currency ?? payload.currency, payload.financialPeriod);
     }
   }
+  recurringEnsure.clear();
   for (const key of touched) {
     const separator = key.indexOf("|");
     await recomputePeriod(key.slice(0, separator), key.slice(separator + 1));
@@ -535,36 +540,64 @@ async function applyRecurringFuture(sourceId: string, edited: ExpenseRecord, act
   return [...touched];
 }
 
-async function recurringSources(currency: string, period: string, profile: UserProfile): Promise<ExpenseRecord[]> {
+const recurringEnsure = new Map<string, Promise<number>>();
+
+async function loadRecurringRecords(currency: string, period: string, profile: UserProfile): Promise<ExpenseRecord[]> {
   if (profile.role === "admin" || profile.role === "hr_finance") {
     const snap = await getDocs(query(collection(database(), "expenses"), where("currency", "==", currency), where("costType", "==", "recurring")));
-    const current = snap.docs.map((item) => ({ id: item.id, ...(item.data() as Omit<ExpenseRecord, "id">) }));
-    const sources = current.filter((item) => isRecurringSource(item));
-    const missing = [...new Set(current.map((item) => item.recurringSourceId).filter((id): id is string => !!id && !sources.some((source) => source.id === id)))];
-    const loaded = await Promise.all(missing.map((id) => readExpenseIfPresent(id)));
-    return [...sources, ...loaded.filter((item): item is ExpenseRecord => item != null && isRecurringSource(item))];
+    return snap.docs.map((item) => ({ id: item.id, ...(item.data() as Omit<ExpenseRecord, "id">) }));
   }
-  const lines = await listExpenseLines(currency, period, profile.productIds);
-  const parents = await loadOwnedParents<ExpenseRecord>("expenses", lines.map((line) => line.expenseId), profile);
-  const sources = parents.filter((item) => isRecurringSource(item));
-  const missing = [...new Set(parents.map((item) => item.recurringSourceId).filter((id): id is string => !!id && id !== "" && !sources.some((source) => source.id === id)))];
-  const loaded = await Promise.all(missing.map((id) => readExpenseIfPresent(id)));
-  return [...sources, ...loaded.filter((item): item is ExpenseRecord => item != null && isRecurringSource(item))];
+  const periods = [...new Set([period, currentPeriod()])];
+  const groups = await Promise.all(periods.flatMap((item) => profile.productIds.map((productId) => readMonth<ExpenseLine>("expense_lines", currency, item, where("productId", "==", productId)))));
+  const parents = await loadOwnedParents<ExpenseRecord>("expenses", groups.flat().map((line) => line.expenseId), profile);
+  const sourceIds = [...new Set(parents.flatMap((item) => [isRecurringSource(item) ? item.id : "", item.recurringSourceId ?? ""]).filter(Boolean))];
+  const loaded = await Promise.all(sourceIds.map((id) => readExpenseIfPresent(id)));
+  return [...parents, ...loaded.filter((item): item is ExpenseRecord => item != null)];
+}
+
+async function stopRecurringFrom(sourceId: string, fromPeriod: string, now: string): Promise<string[]> {
+  const source = await readExpenseIfPresent(sourceId);
+  if (!source) return [];
+  await updateDoc(doc(database(), "expenses", sourceId), { recurrenceStatus: "stopped", updatedAt: now });
+  const related = await loadSeriesOccurrences(source);
+  const touched = new Set<string>();
+  for (const item of related) {
+    if (item.financialPeriod <= fromPeriod || item.status !== "posted") continue;
+    await voidExpenseDocument(item, now);
+    touched.add(`${item.currency}|${item.financialPeriod}`);
+  }
+  return [...touched];
 }
 
 export async function ensureRecurringExpenses(currency: string, period: string): Promise<number> {
+  const key = `${currency}|${period}`;
+  const cached = recurringEnsure.get(key);
+  if (cached) return cached;
+  const pending = generateMissingRecurringExpenses(currency, period).finally(() => {
+    setTimeout(() => recurringEnsure.delete(key), 15_000);
+  });
+  recurringEnsure.set(key, pending);
+  return pending;
+}
+
+async function generateMissingRecurringExpenses(currency: string, period: string): Promise<number> {
   const profile = await currentProfile();
   if (!profile || (profile.role !== "admin" && profile.role !== "hr_finance" && profile.role !== "product_head")) return 0;
   const through = period > currentPeriod() ? period : currentPeriod();
-  const sources = await recurringSources(currency, through, profile).catch(() => []);
+  const records = await loadRecurringRecords(currency, through, profile).catch(() => []);
+  const sources = records.filter((item) => isRecurringSource(item));
+  const missing = [...new Set(records.map((item) => item.recurringSourceId).filter((id): id is string => !!id && !sources.some((source) => source.id === id)))];
+  const loaded = await Promise.all(missing.map((id) => readExpenseIfPresent(id)));
+  const allSources = [...sources, ...loaded.filter((item): item is ExpenseRecord => item != null && isRecurringSource(item))];
   const now = new Date().toISOString();
   let created = 0;
+  const touched = new Set<string>();
   const seen = new Set<string>();
-  for (const source of sources) {
+  for (const source of allSources) {
     if (!isRecurringSource(source) || seen.has(source.id)) continue;
     if (profile.role === "product_head" && !source.productIds.every((productId) => profile.productIds.includes(productId))) continue;
     seen.add(source.id);
-    const related = await loadSeriesOccurrences(source);
+    const related = records.filter((item) => isSeriesOccurrence(item, source.id));
     for (const target of periodsToGenerate(source, through)) {
       const posted = related.find((item) => item.financialPeriod === target && item.status === "posted");
       if (posted) continue;
@@ -576,7 +609,12 @@ export async function ensureRecurringExpenses(currency: string, period: string):
         : buildRecurringOccurrence(source, target, profile.id, now);
       await writeExpenseDocument(next, existing?.lineIds ?? [], profile.id, now);
       created += 1;
+      touched.add(`${next.currency}|${target}`);
     }
+  }
+  for (const item of touched) {
+    const separator = item.indexOf("|");
+    await recomputePeriod(item.slice(0, separator), item.slice(separator + 1));
   }
   return created;
 }
@@ -593,6 +631,7 @@ export async function setRecurrenceStatus(record: ExpenseRecord, status: "active
   }
   await updateDoc(doc(database(), "expenses", sourceId), update);
   await writeExpenseAudit(sourceId, status === "active" && (previousStatus === "stopped" || previousStatus === "paused") ? "reactivated" : status, actor, "series", record.financialPeriod, record.productIds);
+  recurringEnsure.clear();
   if (status === "active") await ensureRecurringExpenses(source.series?.currency ?? source.currency ?? record.currency, record.financialPeriod);
 }
 
@@ -602,6 +641,7 @@ export async function voidExpense(record: ExpenseRecord): Promise<void> {
   batch.update(doc(database(), "expenses", record.id), { status: "void", updatedAt });
   for (const lineId of record.lineIds) batch.update(doc(database(), "expense_lines", lineId), { status: "void" });
   await batch.commit();
+  recurringEnsure.clear();
   await recomputePeriod(record.currency, record.financialPeriod);
 }
 
@@ -680,8 +720,10 @@ export async function importExpenseRecords(records: Omit<ExpenseRecord, "updated
     }
     await flush();
     const periods = [...new Set(records.map((record) => `${record.currency}|${record.financialPeriod}`))];
+    recurringEnsure.clear();
     for (const key of periods) {
       const [currency, period] = key.split("|");
+      await ensureRecurringExpenses(currency, period);
       await recomputePeriod(currency, period);
     }
     return written;
@@ -696,11 +738,13 @@ export async function listInfrastructure(currency: string, period: string): Prom
 }
 
 export async function listInfrastructureLines(currency: string, period: string, productIds: string[]): Promise<InfrastructureLine[]> {
-  await requireOperationsProfile();
+  const profile = await requireInfrastructureReader();
+  if (productIds.length === 0) return [];
+  if (productIds.some((productId) => !canViewInfrastructureProduct(profile, productId))) permissionDenied();
   const groups = await Promise.all(
     productIds.map((productId) => readMonth<InfrastructureLine>("infrastructure_lines", currency, period, where("productId", "==", productId))),
   );
-  return groups.flat();
+  return groups.flat().filter((line) => productIds.includes(line.productId));
 }
 
 export async function saveInfrastructure(
@@ -787,7 +831,7 @@ export async function listCommonEmployeeCosts(currency: string, period: string):
     .filter((item) => item.currency === currency && item.financialPeriod === period)
     .map((item) => normalizeCommonEmployeeCost(item.id, item))
     .filter((item) => item.headcount > 0)
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => compareEmployeeCostNames(a.name, b.name) || a.id.localeCompare(b.id));
 }
 
 export async function getCommonEmployeeCost(currency: string, period: string): Promise<CommonEmployeeCost | null> {
@@ -840,7 +884,7 @@ export async function saveCommonEmployeeCost(input: Omit<CommonEmployeeCost, "up
 export async function listEmployees(): Promise<Employee[]> {
   await requireOperationsProfile();
   const items = await readFiltered<Employee>("employees", []);
-  return items.sort((a, b) => a.name.localeCompare(b.name));
+  return items.sort((a, b) => compareEmployeeCostNames(a.name, b.name) || a.id.localeCompare(b.id));
 }
 
 export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: string): Promise<void> {
@@ -913,7 +957,9 @@ export async function listEmployeeCostLines(currency: string, period: string, pr
   const groups = await Promise.all(
     productIds.map((productId) => readMonth<EmployeeCostLine>("employee_cost_lines", currency, period, where("productId", "==", productId))),
   );
-  return groups.flat().filter((line) => line.status === "posted" && productIds.includes(line.productId));
+  return groups.flat()
+    .filter((line) => line.status === "posted" && productIds.includes(line.productId))
+    .sort((a, b) => compareEmployeeCostNames(a.name, b.name) || a.productId.localeCompare(b.productId) || a.id.localeCompare(b.id));
 }
 
 async function refreshEmployeeShareProfiles(employee: Employee): Promise<void> {

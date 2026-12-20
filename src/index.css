@@ -14,7 +14,7 @@ body,
 
 body {
   margin: 0;
-  background: #f3f5f9;
+  background: #f5f7fb;
   color: #12141a;
   font-family: var(--font-sans);
   font-feature-settings: "ss01" on, "tnum" on;
@@ -30,4 +30,147 @@ textarea {
 * {
   scrollbar-width: thin;
   scrollbar-color: #d0d5dd transparent;
+}
+
+.dash-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.dash-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.dash-panel {
+  min-width: 0;
+  border-radius: 12px;
+  border: 1px solid #e6e8ef;
+  background: #fff;
+  padding: 1.25rem;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+.dash-title {
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #12141a;
+}
+
+.dash-desc {
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+  line-height: 1.5rem;
+  color: #667085;
+}
+
+.dash-stat {
+  border-radius: 12px;
+  border: 1px solid #e6e8ef;
+  background: #f8f9fc;
+  padding: 0.75rem 1rem;
+}
+
+.dash-stat-label {
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  color: #667085;
+}
+
+.dash-stat-value {
+  margin-top: 0.25rem;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 600;
+  color: #12141a;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-table-wrap {
+  overflow-x: auto;
+}
+
+.dash-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.dash-table th {
+  padding: 0.625rem 0.75rem;
+  text-align: left;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #667085;
+  border-bottom: 1px solid #e6e8ef;
+  white-space: nowrap;
+}
+
+.dash-table td {
+  padding: 0.625rem 0.75rem;
+  color: #12141a;
+  border-bottom: 1px solid #f2f4f7;
+  vertical-align: middle;
+}
+
+.dash-table th.num,
+.dash-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dash-muted {
+  font-size: 0.875rem;
+  line-height: 1.5rem;
+  color: #667085;
+}
+
+.dash-control {
+  height: 2.5rem;
+  border-radius: 0.5rem;
+  border: 1px solid #d0d5dd;
+  background: #fff;
+  padding: 0 0.75rem;
+  font-size: 0.875rem;
+  color: #12141a;
+}
+
+.donut-layout {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.donut-layout-inner {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.donut-plot {
+  position: relative;
+  width: 100%;
+  max-width: 180px;
+  height: 11rem;
+  margin-inline: auto;
+}
+
+@container (min-width: 26rem) {
+  .donut-layout-inner {
+    grid-template-columns: 160px minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .donut-plot {
+    max-width: none;
+    height: 12rem;
+    margin-inline: 0;
+  }
 }

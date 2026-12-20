@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UserProfile } from "@shared/types";
-import { canAccessEmployeeCosts, canAccessOperationsModules, canViewCommonHeadcount, canViewProductEmployeeShares, canWriteAssignedFinancials, employeeCostSummaryScope, employeeShareProductIds, ownsAssignedProducts } from "./permissions";
+import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canViewCommonHeadcount, canViewCompanyInfrastructure, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials, employeeCostSummaryScope, employeeShareProductIds, infrastructureLineProductIds, ownsAssignedProducts } from "./permissions";
 import { normalizeRole } from "@shared/types";
 
 function profile(role: UserProfile["role"], productIds: string[], companyAccess = false): UserProfile {
@@ -46,11 +46,33 @@ describe("employee cost summary scope", () => {
     expect(ownsAssignedProducts(profile("product_head", ["inboxeagle"]), ["inboxeagle", "bayengage"])).toBe(false);
   });
 
-  it("keeps Products and Infrastructure Costs on Admin and HR only", () => {
+  it("keeps Products on Admin and HR only", () => {
     expect(canAccessOperationsModules("admin")).toBe(true);
     expect(canAccessOperationsModules("hr_finance")).toBe(true);
     expect(canAccessOperationsModules("product_head")).toBe(false);
     expect(canAccessOperationsModules("viewer")).toBe(false);
+  });
+
+  it("lets every role open Infrastructure Costs within the allowed product scope", () => {
+    expect(canAccessInfrastructureCosts("admin")).toBe(true);
+    expect(canAccessInfrastructureCosts("hr_finance")).toBe(true);
+    expect(canAccessInfrastructureCosts("product_head")).toBe(true);
+    expect(canAccessInfrastructureCosts("product_manager")).toBe(true);
+    expect(canAccessInfrastructureCosts("viewer")).toBe(true);
+    expect(canViewCompanyInfrastructure("admin")).toBe(true);
+    expect(canViewCompanyInfrastructure("hr_finance")).toBe(true);
+    expect(canViewCompanyInfrastructure("product_head")).toBe(false);
+    expect(canViewCompanyInfrastructure("viewer")).toBe(false);
+    expect(infrastructureLineProductIds(profile("admin", [], true), "all")).toEqual([]);
+    expect(infrastructureLineProductIds(profile("hr_finance", [], true), "inboxeagle")).toEqual(["inboxeagle"]);
+    expect(infrastructureLineProductIds(profile("product_head", ["inboxeagle"]), "all")).toEqual(["inboxeagle"]);
+    expect(infrastructureLineProductIds(profile("product_head", ["inboxeagle"]), "bayengage")).toEqual([]);
+    expect(infrastructureLineProductIds(profile("viewer", ["inboxeagle"]), "inboxeagle")).toEqual(["inboxeagle"]);
+    expect(infrastructureLineProductIds(profile("viewer", ["inboxeagle"]), "bayrewards")).toEqual([]);
+    expect(infrastructureLineProductIds(profile("viewer", [], true), "all", ["inboxeagle", "bayengage"])).toEqual(["inboxeagle", "bayengage"]);
+    expect(canViewInfrastructureProduct(profile("product_head", ["inboxeagle"]), "inboxeagle")).toBe(true);
+    expect(canViewInfrastructureProduct(profile("product_head", ["inboxeagle"]), "bayengage")).toBe(false);
+    expect(canViewInfrastructureProduct(profile("viewer", ["inboxeagle"]), "bayrewards")).toBe(false);
   });
 
   it("shows Common team headcount only to Admin and HR / Finance", () => {

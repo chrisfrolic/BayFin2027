@@ -99,6 +99,60 @@ describe("product employee cost access", () => {
       });
       await setDoc(doc(db, "employee_cost_lines", "emp-01_2026-12_bayengage"), share("bayengage", 250_000));
       await setDoc(doc(db, "employee_cost_lines", "emp-01_2026-12_bayreviews"), share("bayreviews", 250_000));
+      await setDoc(doc(db, "infrastructure_costs", "infra-01"), {
+        name: "AWS",
+        infraCategory: "aws",
+        amountMinor: 10_000,
+        currency: "USD",
+        transactionDate: "2026-12-01",
+        financialPeriod: "2026-12",
+        vendor: "Amazon",
+        description: "",
+        allocationMethod: "equal",
+        allocations: [
+          { productId: "bayengage", percentBps: 5_000, amountMinor: 5_000 },
+          { productId: "bayreviews", percentBps: 5_000, amountMinor: 5_000 },
+        ],
+        allocationTotalMinor: 10_000,
+        productIds: ["bayengage", "bayreviews"],
+        lineIds: ["infra-01_bayengage", "infra-01_bayreviews"],
+        notes: "",
+        illustrative: false,
+        createdBy: "admin",
+        createdAt: stamp,
+        updatedAt: stamp,
+        status: "posted",
+      });
+      await setDoc(doc(db, "infrastructure_lines", "infra-01_bayengage"), {
+        infrastructureId: "infra-01",
+        productId: "bayengage",
+        infraCategory: "aws",
+        name: "AWS",
+        amountMinor: 5_000,
+        totalAmountMinor: 10_000,
+        currency: "USD",
+        transactionDate: "2026-12-01",
+        financialPeriod: "2026-12",
+        vendor: "Amazon",
+        description: "",
+        illustrative: false,
+        status: "posted",
+      });
+      await setDoc(doc(db, "infrastructure_lines", "infra-01_bayreviews"), {
+        infrastructureId: "infra-01",
+        productId: "bayreviews",
+        infraCategory: "aws",
+        name: "AWS",
+        amountMinor: 5_000,
+        totalAmountMinor: 10_000,
+        currency: "USD",
+        transactionDate: "2026-12-01",
+        financialPeriod: "2026-12",
+        vendor: "Amazon",
+        description: "",
+        illustrative: false,
+        status: "posted",
+      });
       await setDoc(doc(db, "financial_summaries", "USD_2026-12_company"), { scope: "company", productId: null, employeeCostMinor: 500_000, totalEmployeeCostMinor: 500_000 });
       await setDoc(doc(db, "financial_summaries", "USD_2026-12_bayengage"), { scope: "product", productId: "bayengage", employeeCostMinor: 250_000, allocatedEmployeeCostMinor: 250_000 });
       await setDoc(doc(db, "financial_summaries", "USD_2026-12_bayreviews"), { scope: "product", productId: "bayreviews", employeeCostMinor: 250_000, allocatedEmployeeCostMinor: 250_000 });
@@ -143,6 +197,12 @@ describe("product employee cost access", () => {
     await assertFails(getDocs(collection(db("engage"), "employee_allocations")));
     await assertFails(getDocs(collection(db("engage"), "infrastructure_costs")));
     await assertFails(getDocs(collection(db("engage"), "infrastructure_lines")));
+    const engageInfra = await assertSucceeds(getDoc(doc(db("engage"), "infrastructure_lines", "infra-01_bayengage")));
+    expect(engageInfra.data()?.amountMinor).toBe(5_000);
+    await assertFails(getDoc(doc(db("engage"), "infrastructure_lines", "infra-01_bayreviews")));
+    await assertFails(getDoc(doc(db("engage"), "infrastructure_costs", "infra-01")));
+    await assertSucceeds(getDocs(query(collection(db("engage"), "infrastructure_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"), where("productId", "==", "bayengage"))));
+    await assertFails(getDocs(query(collection(db("engage"), "infrastructure_lines"), where("currency", "==", "USD"), where("financialPeriod", "==", "2026-12"), where("productId", "==", "bayreviews"))));
     await assertFails(getDocs(collection(db("head"), "employees")));
     await assertFails(getDocs(collection(db("head"), "employee_allocations")));
     await assertFails(getDocs(collection(db("head"), "employee_cost_lines")));
@@ -150,6 +210,9 @@ describe("product employee cost access", () => {
     await assertFails(getDoc(doc(db("head"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertFails(getDocs(collection(db("head"), "infrastructure_costs")));
     await assertFails(getDocs(collection(db("head"), "infrastructure_lines")));
+    await assertSucceeds(getDoc(doc(db("head"), "infrastructure_lines", "infra-01_bayengage")));
+    await assertFails(getDoc(doc(db("head"), "infrastructure_lines", "infra-01_bayreviews")));
+    await assertFails(getDoc(doc(db("head"), "infrastructure_costs", "infra-01")));
     await assertSucceeds(getDoc(doc(db("head"), "financial_summaries", "USD_2026-12_bayengage")));
   });
 
@@ -186,13 +249,54 @@ describe("product employee cost access", () => {
     await assertFails(getDoc(doc(db("viewer"), "employee_allocations", "emp-01_2026-12")));
     await assertSucceeds(getDoc(doc(db("viewer"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
     await assertFails(getDocs(collection(db("viewer"), "infrastructure_costs")));
-    await assertFails(getDocs(collection(db("viewer"), "infrastructure_lines")));
+    await assertSucceeds(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayengage")));
+    await assertSucceeds(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayreviews")));
     const assignedShare = await assertSucceeds(getDoc(doc(db("assigned"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
     expect(assignedShare.data()?.amountMinor).toBe(250_000);
     expect(assignedShare.data()?.name).toBe("Asha Raman");
     await assertFails(getDoc(doc(db("assigned"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertFails(getDoc(doc(db("assigned"), "employees", "emp-01")));
     await assertFails(getDocs(collection(db("assigned"), "employee_cost_lines")));
+    await assertSucceeds(getDoc(doc(db("assigned"), "infrastructure_lines", "infra-01_bayengage")));
+    await assertFails(getDoc(doc(db("assigned"), "infrastructure_lines", "infra-01_bayreviews")));
+    await assertFails(getDoc(doc(db("assigned"), "infrastructure_costs", "infra-01")));
+    await assertFails(getDocs(collection(db("assigned"), "infrastructure_lines")));
+    await assertFails(setDoc(doc(db("assigned"), "infrastructure_lines", "forged-infra"), {
+      infrastructureId: "infra-01",
+      productId: "bayengage",
+      infraCategory: "aws",
+      name: "AWS",
+      amountMinor: 1,
+      totalAmountMinor: 1,
+      currency: "USD",
+      transactionDate: "2026-12-01",
+      financialPeriod: "2026-12",
+      vendor: "Amazon",
+      description: "",
+      illustrative: false,
+      status: "posted",
+    }));
+    await assertFails(setDoc(doc(db("head"), "infrastructure_costs", "infra-head"), {
+      name: "Forged",
+      infraCategory: "aws",
+      amountMinor: 1,
+      currency: "USD",
+      transactionDate: "2026-12-01",
+      financialPeriod: "2026-12",
+      vendor: "",
+      description: "",
+      allocationMethod: "equal",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 1 }],
+      allocationTotalMinor: 1,
+      productIds: ["bayengage"],
+      lineIds: ["infra-head_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "head",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    }));
   });
 
   it("blocks product assignment changes, cross-team writes, and salary fields on shares", async () => {

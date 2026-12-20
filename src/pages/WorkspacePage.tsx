@@ -1,18 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { DollarSign, Percent, PieChart, Receipt, Scale, Server, Users } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { DollarSign, Percent, Receipt, Scale, Server, Users, Wallet } from "lucide-react";
+import { useMemo, useState } from "react";
 import { visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { formatBps, formatMoney, percentChangeBps } from "@shared/money";
 import { periodLabel, periodsEnding, previousPeriod } from "@shared/periods";
-import { DonutChart, MarginChart, RevenueBars, TrendChart } from "@/components/charts";
+import { DonutChart, ExpenseTrendChart, NetTrendChart, RevenueTrendChart } from "@/components/charts";
+import { CategoryShareTable, DashboardPanel, DashboardTable, InsightStat } from "@/components/dashboard";
 import { KpiCard } from "@/components/kpi-card";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
-import { categoryLabel, EMPLOYMENT_LABEL } from "@/lib/labels";
+import { categoryLabel, EMPLOYMENT_LABEL, INFRA_LABEL } from "@/lib/labels";
 import { canViewCommonHeadcount, canViewProductEmployeeShares, hasCompanyAccess } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
 import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listProducts } from "@/services/api";
+import type { InfraCategory } from "@shared/types";
 
 export default function WorkspacePage() {
   const { profile } = useAuth();
@@ -71,121 +73,155 @@ export default function WorkspacePage() {
   }));
   const slices = summary.expenseByCategory.map((category) => ({ id: category.categoryId, label: categoryLabel(category.categoryId, names), amountMinor: category.amountMinor }));
   const active = summary.expenseByCategory.find((category) => category.categoryId === categoryId);
+  const infraSlices = summary.infraByCategory.map((category) => ({
+    id: category.category,
+    label: INFRA_LABEL[category.category as InfraCategory] ?? category.category,
+    amountMinor: category.amountMinor,
+  }));
   const allocated = [...(shares.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const employeeSlices = allocated.map((line) => ({ id: line.id, label: line.name, amountMinor: line.amountMinor }));
   const peopleAllocated = new Set(allocated.map((line) => line.employeeId)).size;
   const allocatedCost = allocated.reduce((sum, line) => sum + line.amountMinor, 0);
+  const comparison = `vs ${periodLabel(previousPeriod(period))}`;
+  const priorPending = prior.isPending;
+  const moneyDelta = (now: number, then: number | undefined) => (priorPending ? undefined : then == null ? null : percentChangeBps(now, then));
+  const rateDelta = (now: number | null, then: number | null | undefined) => (priorPending ? undefined : now == null || then == null ? null : now - then);
+  const selectedName = choices.find((product) => product.id === selected)?.name ?? "Product";
 
   return (
-    <div className="space-y-5">
-      <div className="flex gap-2 overflow-x-auto pb-1">
+    <div className="dash-page">
+      <div className="flex gap-2 overflow-x-auto pb-0.5">
         {choices.map((product) => (
-          <button key={product.id} type="button" onClick={() => setProductId(product.id)} className={`shrink-0 rounded-full px-3 py-1.5 text-sm font-medium ${product.id === selected ? "bg-[#6D28D9] text-white" : "bg-white text-[#344054] ring-1 ring-[#E6E8EF]"}`}>
+          <button key={product.id} type="button" onClick={() => setProductId(product.id)} className={`h-10 shrink-0 rounded-lg px-3 text-sm font-medium ${product.id === selected ? "bg-[#6D28D9] text-white" : "border border-[#E6E8EF] bg-white text-[#344054]"}`}>
             {product.name}
           </button>
         ))}
       </div>
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Total revenue" value={formatMoney(summary.revenueMinor, currency)} deltaBps={prior.data ? percentChangeBps(summary.revenueMinor, prior.data.revenueMinor) : null} comparison={`vs ${periodLabel(previousPeriod(period))}`} icon={<DollarSign className="size-4" />} />
-        <KpiCard label="Total expenses" value={formatMoney(summary.expenseMinor, currency)} deltaBps={prior.data ? percentChangeBps(summary.expenseMinor, prior.data.expenseMinor) : null} comparison={`vs ${periodLabel(previousPeriod(period))}`} icon={<Receipt className="size-4" />} />
-        <KpiCard label="Net contribution" value={formatMoney(summary.netContributionMinor, currency)} deltaBps={prior.data ? percentChangeBps(summary.netContributionMinor, prior.data.netContributionMinor) : null} comparison={`vs ${periodLabel(previousPeriod(period))}`} icon={<Scale className="size-4" />} />
-        <KpiCard label="Contribution margin" value={formatBps(summary.marginBps)} deltaBps={summary.marginBps != null && prior.data?.marginBps != null ? summary.marginBps - prior.data.marginBps : null} comparison={`vs ${periodLabel(previousPeriod(period))}`} icon={<Percent className="size-4" />} />
-        <KpiCard label="Expense-to-revenue" value={formatBps(summary.expenseRatioBps)} icon={<PieChart className="size-4" />} />
-        <KpiCard label="Employee cost" value={formatMoney(summary.employeeCostMinor, currency)} icon={<Users className="size-4" />} />
-        <KpiCard label="Infrastructure cost" value={formatMoney(summary.infrastructureCostMinor, currency)} icon={<Server className="size-4" />} />
+
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard label="Product revenue" value={formatMoney(summary.revenueMinor, currency)} deltaBps={moneyDelta(summary.revenueMinor, prior.data?.revenueMinor)} comparison={comparison} icon={<DollarSign className="size-4" />} tone="blue" />
+        <KpiCard label="Employee cost allocation" value={formatMoney(summary.employeeCostMinor, currency)} deltaBps={moneyDelta(summary.employeeCostMinor, prior.data?.employeeCostMinor)} comparison={comparison} icon={<Users className="size-4" />} polarity="lower-better" tone="purple" />
+        <KpiCard label="Infrastructure costs" value={formatMoney(summary.infrastructureCostMinor, currency)} deltaBps={moneyDelta(summary.infrastructureCostMinor, prior.data?.infrastructureCostMinor)} comparison={comparison} icon={<Server className="size-4" />} polarity="lower-better" tone="teal" />
+        <KpiCard label="Other expenses" value={formatMoney(summary.otherExpenseMinor, currency)} deltaBps={moneyDelta(summary.otherExpenseMinor, prior.data?.otherExpenseMinor)} comparison={comparison} icon={<Wallet className="size-4" />} polarity="lower-better" tone="slate" />
+        <KpiCard label="Total expenses" value={formatMoney(summary.expenseMinor, currency)} deltaBps={moneyDelta(summary.expenseMinor, prior.data?.expenseMinor)} comparison={comparison} icon={<Receipt className="size-4" />} polarity="lower-better" tone="amber" />
+        <KpiCard label="Net contribution" value={formatMoney(summary.netContributionMinor, currency)} deltaBps={moneyDelta(summary.netContributionMinor, prior.data?.netContributionMinor)} comparison={comparison} icon={<Scale className="size-4" />} tone="teal" valueTone={summary.netContributionMinor < 0 ? "negative" : "default"} />
+        <KpiCard label="Contribution margin" value={formatBps(summary.marginBps)} deltaBps={rateDelta(summary.marginBps, prior.data?.marginBps)} comparison={comparison} icon={<Percent className="size-4" />} tone="rose" />
       </section>
-      <section className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Revenue vs expenses"><TrendChart points={points} currency={currency} /></Panel>
-        <Panel title="Monthly revenue"><RevenueBars points={points} currency={currency} /></Panel>
-        <Panel title="Expense composition">
-          <DonutChart slices={slices} currency={currency} activeId={categoryId ?? undefined} onSelect={setCategoryId} />
-          {active ? <p className="mt-3 text-sm text-[#667085]">{categoryLabel(active.categoryId, names)} · {formatMoney(active.amountMinor, currency)}</p> : null}
-        </Panel>
-        <Panel title="Contribution margin trend"><MarginChart points={points} /></Panel>
+
+      <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3">
+        <DashboardPanel title="Monthly revenue trend" description={`${selectedName} · last 12 months`}>
+          <RevenueTrendChart points={points} currency={currency} />
+        </DashboardPanel>
+        <DashboardPanel title="Monthly expense trend" description="Allocated employee, infrastructure, and other costs.">
+          <ExpenseTrendChart points={points} currency={currency} />
+        </DashboardPanel>
+        <DashboardPanel title="Net contribution trend" description="Revenue minus allocated product costs.">
+          <NetTrendChart points={points} currency={currency} />
+        </DashboardPanel>
       </section>
-      <Panel title="Employee cost shares">
-        <p className="mb-3 text-sm text-[#667085]">People with cost allocated to this product. The amount is this product's share, not the person's total cost.</p>
-        {!sharesEnabled ? <p className="text-sm text-[#667085]">Individual shares are visible for products assigned to this account.</p> : null}
-        {shares.isLoading ? <p className="text-sm text-[#667085]">Loading allocated employees…</p> : null}
-        {shares.error ? <ErrorNote message={errorMessage(shares.error)} /> : null}
-        {sharesEnabled && !shares.isLoading && !shares.error ? (
-          <>
-            <dl className="mb-4 grid gap-3 sm:grid-cols-3">
-              <ShareStat label="People allocated" value={String(peopleAllocated)} />
-              <ShareStat label="Allocated employee cost" value={formatMoney(allocatedCost, currency)} />
-              <ShareStat label="Month and currency" value={`${periodLabel(period)} · ${currency}`} />
+
+      <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3">
+        <DashboardPanel title="Employee cost breakdown" description="Allocated shares for this product. Totals are not full salaries.">
+          {!sharesEnabled ? <p className="dash-muted">Individual shares are visible for products assigned to this account.</p> : null}
+          {shares.isLoading ? <p className="dash-muted">Loading allocated employees…</p> : null}
+          {shares.error ? <ErrorNote message={errorMessage(shares.error)} /> : null}
+          {sharesEnabled && !shares.isLoading && !shares.error ? (
+            employeeSlices.length === 0 ? <p className="dash-muted">No employee cost is allocated to this product for {periodLabel(period)}.</p> : <DonutChart slices={employeeSlices} currency={currency} centerLabel="Allocated" />
+          ) : null}
+          {!sharesEnabled ? (
+            <dl className="mt-3 grid grid-cols-1 gap-3">
+              <InsightStat label="Allocated employee cost" value={formatMoney(summary.employeeCostMinor, currency)} />
             </dl>
-            {allocated.length === 0 ? <p className="text-sm text-[#667085]">No employee cost is allocated to this product for {periodLabel(period)}.</p> : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-sm">
-                  <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-                    <tr>{["Employee Name", "Designation", "Employment Status", "Monthly Cost", "Allocation Percentage", "Month"].map((label) => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr>
-                  </thead>
-                  <tbody>
-                    {allocated.map((line) => (
-                      <tr key={line.id} className="border-b border-[#F2F4F7]">
-                        <td className="px-2 py-2 font-medium">{line.name}</td>
-                        <td className="px-2 py-2">{visibleEmployeeCostDesignation(line, showCommonHeadcount, commonHeadcountById) || "—"}</td>
-                        <td className="px-2 py-2">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
-                        <td className="px-2 py-2 text-right tabular-nums">{formatMoney(line.amountMinor, currency)}</td>
-                        <td className="px-2 py-2 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
-                        <td className="px-2 py-2">{periodLabel(line.financialPeriod)}</td>
+          ) : null}
+        </DashboardPanel>
+        <DashboardPanel title="Infrastructure cost breakdown" description="This product's allocated infrastructure share.">
+          {infraSlices.length === 0 ? <p className="dash-muted">No infrastructure cost is allocated to this product for {periodLabel(period)}.</p> : <DonutChart slices={infraSlices} currency={currency} centerLabel="Infra" />}
+        </DashboardPanel>
+        <DashboardPanel title="Expense category breakdown" description="Employee, infrastructure, and other allocated costs.">
+          {slices.length === 0 ? <p className="dash-muted">No expenses for this product in {periodLabel(period)}.</p> : <DonutChart slices={slices} currency={currency} activeId={categoryId ?? undefined} onSelect={(id) => setCategoryId((currentId) => (currentId === id ? null : id))} />}
+          {active ? <p className="dash-muted mt-3">{categoryLabel(active.categoryId, names)} · {formatMoney(active.amountMinor, currency)}</p> : null}
+        </DashboardPanel>
+      </section>
+
+      <section className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
+        <DashboardPanel title="Employee cost shares" description="People with cost allocated to this product. The amount is this product's share, not the person's total cost.">
+          {!sharesEnabled ? <p className="dash-muted">Individual shares are visible for products assigned to this account.</p> : null}
+          {shares.isLoading ? <p className="dash-muted">Loading allocated employees…</p> : null}
+          {shares.error ? <ErrorNote message={errorMessage(shares.error)} /> : null}
+          {sharesEnabled && !shares.isLoading && !shares.error ? (
+            <>
+              <dl className="mb-4 grid gap-3 sm:grid-cols-3">
+                <InsightStat label="People allocated" value={String(peopleAllocated)} />
+                <InsightStat label="Allocated employee cost" value={formatMoney(allocatedCost, currency)} />
+                <InsightStat label="Month and currency" value={`${periodLabel(period)} · ${currency}`} />
+              </dl>
+              {allocated.length === 0 ? <p className="dash-muted">No employee cost is allocated to this product for {periodLabel(period)}.</p> : (
+                <DashboardTable minWidth={760}>
+                    <thead>
+                      <tr>
+                        <th>Employee Name</th>
+                        <th>Designation</th>
+                        <th>Employment Status</th>
+                        <th className="num">Allocated share</th>
+                        <th className="num">Allocation Percentage</th>
+                        <th>Month</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
-        ) : null}
-      </Panel>
-      <Panel title="Monthly financial records">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-sm">
-            <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
+                    </thead>
+                    <tbody>
+                      {allocated.map((line) => (
+                        <tr key={line.id}>
+                          <td className="font-medium">{line.name}</td>
+                          <td>{visibleEmployeeCostDesignation(line, showCommonHeadcount, commonHeadcountById) || "—"}</td>
+                          <td>{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
+                          <td className="num">{formatMoney(line.amountMinor, currency)}</td>
+                          <td className="num">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
+                          <td>{periodLabel(line.financialPeriod)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                </DashboardTable>
+              )}
+            </>
+          ) : null}
+        </DashboardPanel>
+        <DashboardPanel title="Top expense categories">
+          <CategoryShareTable rows={slices} currency={currency} priorRows={prior.data?.expenseByCategory.map((category) => ({ id: category.categoryId, amountMinor: category.amountMinor }))} />
+        </DashboardPanel>
+      </section>
+
+      <DashboardPanel title="Monthly financial records">
+        <DashboardTable minWidth={860}>
+            <thead>
               <tr>
-                {["Month", "Revenue", "Employee cost", "Infrastructure", "Other expenses", "Total expenses", "Net contribution", "Margin"].map((label) => (
-                  <th key={label} className="px-2 py-2 font-medium">{label}</th>
-                ))}
+                <th>Month</th>
+                <th className="num">Revenue</th>
+                <th className="num">Employee cost</th>
+                <th className="num">Infrastructure</th>
+                <th className="num">Other expenses</th>
+                <th className="num">Total expenses</th>
+                <th className="num">Net contribution</th>
+                <th className="num">Margin</th>
               </tr>
             </thead>
             <tbody>
               {points.map((point) => {
                 const bucket = trend.data?.[periods.indexOf(point.period)];
                 return (
-                  <tr key={point.period} className="border-b border-[#F2F4F7]">
-                    <td className="px-2 py-2">{periodLabel(point.period)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(point.revenueMinor, currency)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(bucket?.employeeCostMinor ?? 0, currency)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(bucket?.infrastructureCostMinor ?? 0, currency)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(bucket?.otherExpenseMinor ?? 0, currency)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(point.expenseMinor, currency)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatMoney(point.netMinor, currency)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatBps(point.marginBps)}</td>
+                  <tr key={point.period}>
+                    <td>{periodLabel(point.period)}</td>
+                    <td className="num">{formatMoney(point.revenueMinor, currency)}</td>
+                    <td className="num">{formatMoney(bucket?.employeeCostMinor ?? 0, currency)}</td>
+                    <td className="num">{formatMoney(bucket?.infrastructureCostMinor ?? 0, currency)}</td>
+                    <td className="num">{formatMoney(bucket?.otherExpenseMinor ?? 0, currency)}</td>
+                    <td className="num">{formatMoney(point.expenseMinor, currency)}</td>
+                    <td className={`num ${point.netMinor < 0 ? "text-rose-700" : ""}`}>{formatMoney(point.netMinor, currency)}</td>
+                    <td className="num">{formatBps(point.marginBps)}</td>
                   </tr>
                 );
               })}
             </tbody>
-          </table>
-        </div>
-      </Panel>
-    </div>
-  );
-}
-
-function Panel({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
-      <h2 className="mb-3 font-semibold">{title}</h2>
-      {children}
-    </section>
-  );
-}
-
-function ShareStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-[#E6E8EF] bg-[#F8F9FC] px-4 py-3">
-      <dt className="text-xs text-[#667085]">{label}</dt>
-      <dd className="mt-1 text-base font-semibold tabular-nums">{value}</dd>
+        </DashboardTable>
+      </DashboardPanel>
     </div>
   );
 }

@@ -77,7 +77,7 @@ export function periodsToGenerate(record: ExpenseRecord, throughPeriod: string, 
   const periods: string[] = [];
   let cursor = start;
   if (fromPeriod && fromPeriod > cursor) cursor = fromPeriod;
-  for (let guard = 0; guard < 36; guard += 1) {
+  for (let guard = 0; guard < 240; guard += 1) {
     if (cursor > throughPeriod) break;
     if (cursor !== record.financialPeriod && recurrenceAppliesToPeriod(record, cursor)) periods.push(cursor);
     cursor = shiftPeriod(cursor, 1);

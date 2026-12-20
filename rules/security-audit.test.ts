@@ -258,6 +258,36 @@ describe("BayIQ security audit rules", () => {
         updatedAt: stamp,
         status: "posted",
       });
+      await setDoc(doc(db, "infrastructure_lines", "infra-01_bayengage"), {
+        infrastructureId: "infra-01",
+        productId: "bayengage",
+        infraCategory: "aws",
+        name: "AWS",
+        amountMinor: 10_000,
+        totalAmountMinor: 10_000,
+        currency: "USD",
+        transactionDate: "2026-12-01",
+        financialPeriod: "2026-12",
+        vendor: "Amazon",
+        description: "",
+        illustrative: false,
+        status: "posted",
+      });
+      await setDoc(doc(db, "infrastructure_lines", "infra-01_bayreviews"), {
+        infrastructureId: "infra-01",
+        productId: "bayreviews",
+        infraCategory: "aws",
+        name: "AWS",
+        amountMinor: 4_000,
+        totalAmountMinor: 10_000,
+        currency: "USD",
+        transactionDate: "2026-12-01",
+        financialPeriod: "2026-12",
+        vendor: "Amazon",
+        description: "",
+        illustrative: false,
+        status: "posted",
+      });
       await setDoc(doc(db, "settings", "app"), {
         companyName: "TargetBay",
         defaultCurrency: "USD",
@@ -293,6 +323,8 @@ describe("BayIQ security audit rules", () => {
     await assertFails(getDoc(doc(db("head"), "financial_summaries", "USD_2026-12_bayreviews")));
     await assertFails(getDoc(doc(db("head"), "financial_summaries", "USD_2026-12_company")));
     await assertFails(getDoc(doc(db("head"), "infrastructure_costs", "infra-01")));
+    await assertSucceeds(getDoc(doc(db("head"), "infrastructure_lines", "infra-01_bayengage")));
+    await assertFails(getDoc(doc(db("head"), "infrastructure_lines", "infra-01_bayreviews")));
     await assertSucceeds(getDoc(doc(db("head"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
   });
 
@@ -306,6 +338,24 @@ describe("BayIQ security audit rules", () => {
     await assertFails(setDoc(doc(db("viewer"), "employees", "emp-viewer"), { name: "Nope" }));
     await assertFails(setDoc(doc(db("viewer"), "common_employee_costs", "team-viewer"), { name: "Nope" }));
     await assertFails(deleteDoc(doc(db("viewer"), "expenses", "exp-engage")));
+    await assertSucceeds(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayengage")));
+    await assertFails(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayreviews")));
+    await assertFails(getDoc(doc(db("viewer"), "infrastructure_costs", "infra-01")));
+    await assertFails(setDoc(doc(db("viewer"), "infrastructure_lines", "infra-viewer"), {
+      infrastructureId: "infra-01",
+      productId: "bayengage",
+      infraCategory: "aws",
+      name: "AWS",
+      amountMinor: 1,
+      totalAmountMinor: 1,
+      currency: "USD",
+      transactionDate: "2026-12-01",
+      financialPeriod: "2026-12",
+      vendor: "",
+      description: "",
+      illustrative: false,
+      status: "posted",
+    }));
   });
 
   it("blocks role escalation and self-granted product access", async () => {

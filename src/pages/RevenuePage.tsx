@@ -229,7 +229,7 @@ export default function RevenuePage() {
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[860px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{["Date", "Product", "Category", "Amount", "Currency", "Description", "Reference", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+              <tr>{["Date", "Product", "Category", "Amount", "Currency", "Description", "Reference", ""].map((label) => <th key={label} className={label === "Amount" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
             </thead>
             <tbody>
               {visible.map((record) => (
@@ -237,7 +237,7 @@ export default function RevenuePage() {
                   <td className="px-3 py-3">{record.transactionDate}</td>
                   <td className="px-3 py-3">{name(record.productId)}</td>
                   <td className="px-3 py-3">{categoryName(record.categoryId)}</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
+                  <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">{record.currency}</td>
                   <td className="px-3 py-3">{record.description || "—"}{record.status === "void" ? " · Removed" : ""}</td>
                   <td className="px-3 py-3">{record.referenceNumber || "—"}</td>

@@ -17,12 +17,12 @@ export function EmptyState({ title, body, action }: { title: string; body: strin
 export function LoadingBlock({ label = "Loading financial data…" }: { label?: string }) {
   return (
     <div className="grid gap-3" aria-live="polite">
-      <div className="grid gap-3 md:grid-cols-3">
-        {Array.from({ length: 3 }, (_, index) => (
-          <div key={index} className="h-28 animate-pulse rounded-2xl bg-white" />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {Array.from({ length: 6 }, (_, index) => (
+          <div key={index} className="h-[118px] animate-pulse rounded-xl border border-[#E6E8EF] bg-white" />
         ))}
       </div>
-      <p className="text-sm text-[#667085]">{label}</p>
+      <p className="dash-muted">{label}</p>
     </div>
   );
 }

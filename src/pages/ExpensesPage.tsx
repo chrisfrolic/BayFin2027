@@ -1,5 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Receipt } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -8,6 +9,7 @@ import { EXPENSE_TEMPLATE_ROWS, expenseImportKey, parseExpenseImportRows } from 
 import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-expenses";
 import { ALLOCATION_METHODS, COST_TYPES, CURRENCIES, EXPENSE_TYPES, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseRecord, type ExpenseType, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
+import { KpiCard } from "@/components/kpi-card";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -37,7 +39,6 @@ const schema = z.object({
   recurrenceStartMonth: z.string(),
   recurrenceEndDate: z.string(),
   recurrenceStatus: z.enum(RECURRENCE_STATUSES),
-  applyScope: z.enum(["month", "future"]),
 });
 
 export default function ExpensesPage() {
@@ -66,7 +67,7 @@ export default function ExpensesPage() {
     enabled: !!profile && !usingParents,
     queryFn: () => listExpenseLines(currency, period, productId === "all" ? profile?.productIds ?? [] : [productId]),
   });
-  const form = useForm({ resolver: zodResolver(schema), defaultValues: { expenseType: "direct" as ExpenseType, costType: "one_time" as CostType, currency, financialPeriod: period, name: "", categoryId: "", amount: "", transactionDate: "", vendor: "", description: "", notes: "", recurrenceStartMonth: period, recurrenceEndDate: "", recurrenceStatus: "active" as RecurrenceStatus, applyScope: "month" as const } });
+  const form = useForm({ resolver: zodResolver(schema), defaultValues: { expenseType: "direct" as ExpenseType, costType: "one_time" as CostType, currency, financialPeriod: period, name: "", categoryId: "", amount: "", transactionDate: "", vendor: "", description: "", notes: "", recurrenceStartMonth: period, recurrenceEndDate: "", recurrenceStatus: "active" as RecurrenceStatus } });
   const watchedCostType = form.watch("costType");
   const watchedPeriod = form.watch("financialPeriod") || period;
   const watchedType = form.watch("expenseType");
@@ -114,6 +115,9 @@ export default function ExpensesPage() {
   }, [usingParents, expenses.data, lines.data, search]);
   const pageCount = Math.max(1, Math.ceil(tableRows.length / 25));
   const visible = tableRows.slice(page * 25, page * 25 + 25);
+  const totalAmountMinor = usingParents
+    ? (expenses.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0)
+    : (lines.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0);
   const exportRows = tableRows.map((record) => ({
     Date: record.transactionDate,
     Name: record.name,
@@ -145,7 +149,6 @@ export default function ExpensesPage() {
       recurrenceStartMonth: record?.recurrenceStartMonth || record?.financialPeriod || period,
       recurrenceEndDate: record?.recurrenceEndDate ?? "",
       recurrenceStatus: normalizeRecurrenceStatus(record?.recurrenceStatus, normalizeCostType(record?.costType)) || "active",
-      applyScope: "month",
     });
     setOpen(true);
   }
@@ -176,7 +179,6 @@ export default function ExpensesPage() {
         recurrenceStatus: values.costType === "recurring" ? values.recurrenceStatus : undefined,
         recurrenceResumeMonth: editing?.recurrenceResumeMonth ?? "",
         recurringSourceId: editing?.recurringSourceId ?? "",
-        applyScope: values.costType === "recurring" && editing ? values.applyScope : "future",
       }, profile.id);
       await client.invalidateQueries();
       toast.success(editing ? "Expense updated" : "Expense added");
@@ -314,11 +316,14 @@ export default function ExpensesPage() {
         />
       ) : null}
       {importSummary ? <p className="text-sm text-[#667085]">{importSummary}</p> : null}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <KpiCard label="Total Amount" value={formatMoney(totalAmountMinor, currency)} icon={<Receipt className="size-4" />} tone="amber" />
+      </section>
       {visible.length === 0 ? <EmptyState title="No expenses in this month" body="Posted expenses for the selected period appear here." /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[860px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{["Date", "Name", "Category", "Amount", "Product", "Vendor", "Cost Type", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+              <tr>{["Date", "Name", "Category", "Amount", "Product", "Vendor", "Cost Type", ""].map((label) => <th key={label} className={label === "Amount" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
             </thead>
             <tbody>
               {visible.map((record) => (
@@ -326,7 +331,7 @@ export default function ExpensesPage() {
                   <td className="px-3 py-3">{record.transactionDate}</td>
                   <td className="px-3 py-3">{record.name}</td>
                   <td className="px-3 py-3">{categoryName(record.categoryId)}</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
+                  <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">{(record.productIds ?? []).length > 0 ? record.productIds.map(productName).join(", ") : "Unallocated"}</td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
                   <td className="px-3 py-3">{COST_TYPE_LABEL[normalizeCostType(record.costType)]}{normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && record.recurrenceStatus ? ` · ${RECURRENCE_STATUS_LABEL[normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") || "active"]}` : ""}</td>
@@ -376,14 +381,6 @@ export default function ExpensesPage() {
                     </Field>
                   ) : null}
                 </>
-              ) : null}
-              {editing && watchedCostType === "recurring" ? (
-                <Field label="Apply changes">
-                  <select className={controlClass} {...form.register("applyScope")}>
-                    <option value="month">This month only</option>
-                    <option value="future">This and future months</option>
-                  </select>
-                </Field>
               ) : null}
               <Field label="Expense type">
                 <select className={controlClass} {...form.register("expenseType")}>{EXPENSE_TYPES.filter((type) => !productHead || type !== "company").map((type) => <option key={type} value={type}>{EXPENSE_TYPE_LABEL[type]}</option>)}</select>

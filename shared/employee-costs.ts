@@ -30,6 +30,11 @@ export function commonEmployeeGroupName(name?: string | null): string {
   return trimmed.length >= 2 ? trimmed.slice(0, 80) : "Common";
 }
 
+/** Case-insensitive A–Z order for employee and Common team names. */
+export function compareEmployeeCostNames(a: string, b: string): number {
+  return a.trim().localeCompare(b.trim(), undefined, { sensitivity: "base" });
+}
+
 /** Stable identity for one Common team across months. Legacy records use their document id. */
 export function commonEmployeeTeamId(record: { id: string; teamId?: string | null }): string {
   const teamId = record.teamId?.trim() ?? "";

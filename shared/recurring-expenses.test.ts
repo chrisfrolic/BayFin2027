@@ -47,6 +47,7 @@ describe("recurring expenses", () => {
 
   it("plans later months without rewriting the start month", () => {
     expect(periodsToGenerate(source(), "2027-02")).toEqual(["2027-01", "2027-02"]);
+    expect(periodsToGenerate(source({ recurrenceStartMonth: "2023-01", financialPeriod: "2023-01", transactionDate: "2023-01-08" }), "2026-12")).toHaveLength(47);
     expect(recurringOccurrenceId("exp-tools", "2027-01")).toBe("exp-tools_2027-01");
     const january = buildRecurringOccurrence(source(), "2027-01", "admin", stamp);
     expect(january.amountMinor).toBe(25_000);

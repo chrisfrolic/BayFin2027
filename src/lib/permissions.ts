@@ -17,9 +17,39 @@ export function canManageProducts(role: Role): boolean {
   return role === "admin";
 }
 
-/** Products and Infrastructure Costs stay with Admin and HR / Finance. */
+/** Products stay with Admin and HR / Finance. */
 export function canAccessOperationsModules(role: Role): boolean {
   return role === "admin" || role === "hr_finance";
+}
+
+/** Infrastructure Costs is visible to every signed-in role. Writes stay with Admin and HR / Finance. */
+export function canAccessInfrastructureCosts(role: Role | string): boolean {
+  const normalized = normalizeRole(role);
+  return normalized === "admin" || normalized === "hr_finance" || normalized === "product_head" || normalized === "viewer";
+}
+
+/** Company-wide infrastructure bills stay with Admin and HR / Finance. */
+export function canViewCompanyInfrastructure(role: Role | string): boolean {
+  return canWriteFinancials(normalizeRole(role));
+}
+
+export function canViewInfrastructureProduct(profile: UserProfile, productId: string): boolean {
+  if (!productId || productId === "all") return false;
+  if (canViewCompanyInfrastructure(profile.role) || hasCompanyAccess(profile)) return true;
+  return profile.productIds.includes(productId);
+}
+
+/** Product ids whose allocated infrastructure lines this user may query. */
+export function infrastructureLineProductIds(profile: UserProfile, productId: string, visibleProductIds: string[] = []): string[] {
+  if (canViewCompanyInfrastructure(profile.role)) {
+    return productId === "all" ? [] : [productId];
+  }
+  if (hasCompanyAccess(profile)) {
+    if (productId === "all") return visibleProductIds;
+    return [productId];
+  }
+  if (productId === "all") return profile.productIds;
+  return profile.productIds.includes(productId) ? [productId] : [];
 }
 
 /** Employee Costs is available to every signed-in role. Product teams see assigned shares only. */

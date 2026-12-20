@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { formatBps, formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
 import { currentPeriod } from "@shared/periods";
-import { allocationSliceForProduct, commonEmployeeGroupName, employeeAllocatedToProduct, visibleEmployeeCostDesignation } from "@shared/employee-costs";
+import { allocationSliceForProduct, commonEmployeeGroupName, compareEmployeeCostNames, employeeAllocatedToProduct, visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { findExistingImportMatch, parseEmployeeImportRows } from "@shared/employee-import";
 import { CURRENCIES, EMPLOYMENT_STATUSES, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type UserProfile } from "@shared/types";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
@@ -67,8 +67,7 @@ export default function EmployeesPage() {
     if (!matchesSearch) return false;
     if (register) return true;
     return employeeAllocatedToProduct(allocationFor(employee.id), productId);
-  });
-  const visible = filtered.slice(page * 25, page * 25 + 25);
+  }).sort((a, b) => compareEmployeeCostNames(a.name, b.name) || a.id.localeCompare(b.id));
   const weights = (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }));
   const productChoices = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id))).sort((a, b) => a.name.localeCompare(b.name));
   const selectedProductName = products.data?.find((product) => product.id === productId)?.name ?? "this product";
@@ -361,7 +360,7 @@ export default function EmployeesPage() {
           Currency: currency,
         });
       }
-      return rows;
+      return rows.sort((a, b) => compareEmployeeCostNames(String(a.Name), String(b.Name)));
     }
     const rows = (employees.data ?? []).map((employee) => ({
       "Employee ID": employee.employeeCode,
@@ -383,7 +382,7 @@ export default function EmployeesPage() {
         Currency: team.currency,
       });
     }
-    return rows;
+    return rows.sort((a, b) => compareEmployeeCostNames(String(a.Name), String(b.Name)));
   }, [employees.data, productAllocated, register, productId, selectedProductName, currency, allocations.data, common.data]);
 
   if (!profile) return null;
@@ -395,10 +394,14 @@ export default function EmployeesPage() {
     const slice = allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId);
     if (register) return `${commonEmployeeGroupName(team.name)} common`.toLowerCase().includes(search.toLowerCase()) || search.trim() === "";
     return !!slice;
-  });
+  }).sort((a, b) => compareEmployeeCostNames(commonEmployeeGroupName(a.name), commonEmployeeGroupName(b.name)) || a.id.localeCompare(b.id));
   const commonHeadcount = visibleCommon.reduce((sum, team) => sum + team.headcount, 0);
   const commonAllocatedMinor = visibleCommon.reduce((sum, team) => sum + (allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId)?.amountMinor ?? 0), 0);
-  const showCommon = visibleCommon.length > 0;
+  const registerRows = [
+    ...visibleCommon.map((team) => ({ kind: "common" as const, id: team.id, name: commonEmployeeGroupName(team.name), team })),
+    ...filtered.map((employee) => ({ kind: "employee" as const, id: employee.id, name: employee.name, employee })),
+  ].sort((a, b) => compareEmployeeCostNames(a.name, b.name) || a.id.localeCompare(b.id));
+  const visibleRows = registerRows.slice(page * 25, page * 25 + 25);
   const companySummary = summary.data;
 
   return (
@@ -432,45 +435,64 @@ export default function EmployeesPage() {
           {importRows.length > 0 ? <Button className="mt-3" disabled={pending} onClick={() => void commitImport()}>Import {importRows.length} rows</Button> : null}
         </div>
       ) : null}
-      {filtered.length === 0 && !showCommon ? <EmptyState title={register ? "No employees found" : "No allocated employees"} body={register ? "Add an employee or change the search." : `Nobody has a cost share for ${selectedProductName} in ${period}.`} /> : (
+      {registerRows.length === 0 ? <EmptyState title={register ? "No employees found" : "No allocated employees"} body={register ? "Add an employee or change the search." : `Nobody has a cost share for ${selectedProductName} in ${period}.`} /> : (
       <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
-        <table className="w-full min-w-[860px] text-sm">
+        <table className="w-full text-sm">
           <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-            <tr>{["ID", "Name", "Designation", "Product", "Status", register ? "Monthly cost" : "Allocated cost", register ? period : "Share", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+            <tr>
+              <th className="w-[1%] px-3 py-3 font-medium whitespace-nowrap">ID</th>
+              <th className="px-3 py-3 font-medium whitespace-nowrap">Name</th>
+              <th className="px-3 py-3 font-medium whitespace-nowrap">Designation</th>
+              <th className="px-3 py-3 font-medium whitespace-nowrap">Product</th>
+              <th className="px-3 py-3 font-medium whitespace-nowrap">Status</th>
+              <th className="w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap">{register ? "Monthly cost" : "Allocated cost"}</th>
+              <th className={`px-3 py-3 font-medium whitespace-nowrap ${register ? "w-[32%]" : "w-[1%] text-right"}`}>{register ? period : "Share"}</th>
+              <th className="w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap"><span className="sr-only">Actions</span></th>
+            </tr>
           </thead>
           <tbody>
-            {visibleCommon.map((team) => {
-              const slice = allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId);
-              return (
-                <tr key={team.id} className="border-b border-[#F2F4F7]">
-                  <td className="px-3 py-3">—</td>
-                  <td className="px-3 py-3 font-medium">{commonEmployeeGroupName(team.name)}</td>
-                  <td className="px-3 py-3">—</td>
-                  <td className="px-3 py-3">{register ? "Common" : selectedProductName}</td>
-                  <td className="px-3 py-3">Active</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(register ? team.monthlyCostMinor : slice?.amountMinor ?? 0, currency)}</td>
-                  <td className="px-3 py-3">{register ? team.allocations.map((item) => `${products.data?.find((product) => product.id === item.productId)?.name ?? item.productId} ${(item.percentBps / 100).toFixed(0)}%`).join(", ") : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}</td>
-                  <td className="px-3 py-3 text-right">
-                    {writable ? <button type="button" className="text-[#344054]" onClick={() => startCommon(team)}>Edit</button> : null}
-                  </td>
-                </tr>
-              );
-            })}
-            {visible.map((employee) => {
+            {visibleRows.map((row) => {
+              if (row.kind === "common") {
+                const team = row.team;
+                const slice = allocationSliceForProduct({ allocations: team.allocations } as EmployeeAllocation, productId);
+                return (
+                  <tr key={team.id} className="border-b border-[#F2F4F7] align-middle">
+                    <td className="w-[1%] px-3 py-3.5 whitespace-nowrap text-[#667085]">—</td>
+                    <td className="px-3 py-3.5 font-medium whitespace-nowrap">{row.name}</td>
+                    <td className="px-3 py-3.5 whitespace-nowrap text-[#667085]">—</td>
+                    <td className="px-3 py-3.5 whitespace-nowrap">{register ? "Common" : selectedProductName}</td>
+                    <td className="px-3 py-3.5 whitespace-nowrap">Active</td>
+                    <td className="w-[1%] px-3 py-3.5 text-right tabular-nums whitespace-nowrap">{formatMoney(register ? team.monthlyCostMinor : slice?.amountMinor ?? 0, currency)}</td>
+                    <td className={`px-3 py-3.5 ${register ? "w-[32%]" : "w-[1%] text-right tabular-nums whitespace-nowrap"}`}>
+                      {register ? <AllocationPills allocations={team.allocations} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}
+                    </td>
+                    <td className="w-[1%] px-3 py-3.5 text-right whitespace-nowrap">
+                      {writable ? <button type="button" className="text-[#344054]" onClick={() => startCommon(team)}>Edit</button> : null}
+                    </td>
+                  </tr>
+                );
+              }
+              const employee = row.employee;
               const allocation = allocations.data?.find((item) => item.employeeId === employee.id);
               const slice = allocationSliceForProduct(allocation, productId);
               return (
-                <tr key={employee.id} className="border-b border-[#F2F4F7]">
-                  <td className="px-3 py-3">{employee.employeeCode}</td>
-                  <td className="px-3 py-3 font-medium">{employee.name}</td>
-                  <td className="px-3 py-3">{employee.designation}</td>
-                  <td className="px-3 py-3">{register ? employee.team : selectedProductName}</td>
-                  <td className="px-3 py-3">{EMPLOYMENT_LABEL[employee.employmentStatus]}</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(register ? employee.monthlyCostMinor : slice?.amountMinor ?? 0, register ? employee.currency : currency)}</td>
-                  <td className="px-3 py-3">{register ? (allocation ? allocation.allocations.map((item) => `${products.data?.find((product) => product.id === item.productId)?.name ?? item.productId} ${(item.percentBps / 100).toFixed(0)}%`).join(", ") : "Not allocated") : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}</td>
-                  <td className="px-3 py-3 text-right">
-                    {writable ? <button type="button" className="mr-3 text-[#344054]" onClick={() => start(employee)}>Edit</button> : null}
-                    {writable ? <button type="button" className="text-[#6D28D9]" onClick={() => openAllocation(employee, allocation)}>Allocate</button> : null}
+                <tr key={employee.id} className="border-b border-[#F2F4F7] align-middle">
+                  <td className="w-[1%] px-3 py-3.5 whitespace-nowrap text-[#667085]">{employee.employeeCode || "—"}</td>
+                  <td className="px-3 py-3.5 font-medium whitespace-nowrap">{employee.name}</td>
+                  <td className="px-3 py-3.5">{employee.designation || "—"}</td>
+                  <td className="px-3 py-3.5 whitespace-nowrap">{register ? employee.team : selectedProductName}</td>
+                  <td className="px-3 py-3.5 whitespace-nowrap">{EMPLOYMENT_LABEL[employee.employmentStatus]}</td>
+                  <td className="w-[1%] px-3 py-3.5 text-right tabular-nums whitespace-nowrap">{formatMoney(register ? employee.monthlyCostMinor : slice?.amountMinor ?? 0, register ? employee.currency : currency)}</td>
+                  <td className={`px-3 py-3.5 ${register ? "w-[32%]" : "w-[1%] text-right tabular-nums whitespace-nowrap"}`}>
+                    {register ? <AllocationPills allocations={allocation?.allocations ?? []} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}
+                  </td>
+                  <td className="w-[1%] px-3 py-3.5 text-right whitespace-nowrap">
+                    {writable ? (
+                      <div className="inline-flex items-center justify-end gap-3">
+                        <button type="button" className="text-[#344054]" onClick={() => start(employee)}>Edit</button>
+                        <button type="button" className="text-[#6D28D9]" onClick={() => openAllocation(employee, allocation)}>Allocate</button>
+                      </div>
+                    ) : null}
                   </td>
                 </tr>
               );
@@ -479,7 +501,7 @@ export default function EmployeesPage() {
         </table>
       </div>
       )}
-      <Pagination page={page} pageCount={Math.max(1, Math.ceil(filtered.length / 25))} total={filtered.length} onPage={setPage} />
+      <Pagination page={page} pageCount={Math.max(1, Math.ceil(registerRows.length / 25))} total={registerRows.length} onPage={setPage} />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader title={editingCommon ? "Edit common employees" : editing ? "Edit employee" : "Add employee"} description={commonMode ? "Common employees are stored as one headcount. Monthly cost is the total amount allocated across products." : "Monthly cost is the amount available to allocate. Inactive employees are skipped when creating new months."} />
@@ -556,7 +578,7 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
   const filtered = (lines.data ?? []).filter((line) => {
     const designation = visibleEmployeeCostDesignation(line, canViewCommonHeadcount(profile.role));
     return `${line.name} ${line.employeeCode} ${designation} ${productName(line.productId)}`.toLowerCase().includes(search.toLowerCase());
-  });
+  }).sort((a, b) => compareEmployeeCostNames(a.name, b.name) || productName(a.productId).localeCompare(productName(b.productId), undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id));
   const visible = filtered.slice(page * 25, page * 25 + 25);
   const people = new Set((lines.data ?? []).map((line) => line.employeeId)).size;
   const allocatedAll = (lines.data ?? []).reduce((sum, line) => sum + line.amountMinor, 0);
@@ -595,7 +617,7 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[720px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{["ID", "Name", "Designation", "Product", "Status", "Allocated cost", "Share"].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+              <tr>{["ID", "Name", "Designation", "Product", "Status", "Allocated cost", "Share"].map((label) => <th key={label} className={label === "Allocated cost" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
             </thead>
             <tbody>
               {visible.map((line) => (
@@ -605,7 +627,7 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
                   <td className="px-3 py-3">{visibleEmployeeCostDesignation(line, canViewCommonHeadcount(profile.role)) || "—"}</td>
                   <td className="px-3 py-3">{productName(line.productId)}</td>
                   <td className="px-3 py-3">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{formatMoney(line.amountMinor, line.currency)}</td>
+                  <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(line.amountMinor, line.currency)}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
                 </tr>
               ))}
@@ -620,6 +642,19 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
 
 function Mini({ label, value }: { label: string; value: string }) {
   return <article className="rounded-2xl border border-[#E6E8EF] bg-white p-4"><p className="text-xs text-[#667085]">{label}</p><p className="mt-1 text-lg font-semibold tabular-nums">{value}</p></article>;
+}
+
+function AllocationPills({ allocations, productName }: { allocations: { productId: string; percentBps: number }[]; productName: (id: string) => string }) {
+  if (allocations.length === 0) return <span className="text-[#667085]">Not allocated</span>;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {allocations.map((item) => (
+        <span key={item.productId} className="inline-flex items-center rounded-md border border-[#E6E8EF] bg-[#F8F9FC] px-2 py-0.5 text-xs leading-5 whitespace-nowrap text-[#344054]">
+          {productName(item.productId)} {(item.percentBps / 100).toFixed(0)}%
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function previous(period: string) {

@@ -21,7 +21,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { ROLE_LABEL } from "@/lib/labels";
-import { canAccessEmployeeCosts, canAccessOperationsModules, hasCompanyAccess } from "@/lib/permissions";
+import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, hasCompanyAccess } from "@/lib/permissions";
 import { listProducts } from "@/services/api";
 import { cn } from "@/lib/utils";
 
@@ -32,14 +32,14 @@ const NAV = [
   { to: "/revenue", label: "Revenue", icon: Wallet },
   { to: "/expenses", label: "Expenses", icon: Receipt },
   { to: "/employees", label: "Employee Costs", icon: Users, employeeCosts: true },
-  { to: "/infrastructure", label: "Infrastructure Costs", icon: Server, operations: true },
+  { to: "/infrastructure", label: "Infrastructure Costs", icon: Server, infrastructure: true },
   { to: "/reports", label: "Reports", icon: BarChart3 },
   { to: "/settings", label: "Settings", icon: Settings, admin: true },
 ];
 
 const META: Record<string, { title: string; description: string }> = {
-  "/": { title: "Financial Overview", description: "Central financial control · Product performance" },
-  "/workspace": { title: "Product Workspace", description: "Revenue, cost, and contribution for one product" },
+  "/": { title: "Finance Dashboard", description: "Consolidated revenue, cost, and contribution across products" },
+  "/workspace": { title: "Product Workspace", description: "Revenue, allocated cost, and contribution for one product" },
   "/products": { title: "Products", description: "Add and maintain the products included in BayIQ" },
   "/revenue": { title: "Revenue", description: "Record product revenue, refunds, and adjustments" },
   "/expenses": { title: "Expenses", description: "Track direct, shared, and company-level costs" },
@@ -74,12 +74,12 @@ export function AppShell() {
   }, [period]);
 
   const sidebar = (
-    <div className="flex h-full flex-col bg-[#0B1020] text-white">
+    <div className="flex h-full flex-col bg-[#0B1220] text-white">
       <div className="flex items-center gap-3 px-5 py-5">
         <div className="grid size-9 place-items-center rounded-xl bg-[#6D28D9] text-sm font-semibold">B</div>
         <div>
           <div className="text-sm font-semibold tracking-[0.16em]">BAYIQ</div>
-          <div className="text-[11px] text-[#98A2B3]">Financial Intelligence</div>
+          <div className="text-[11px] text-[#98A2B3]">Finance</div>
         </div>
       </div>
       <nav className="flex-1 space-y-1 px-3">
@@ -88,6 +88,7 @@ export function AppShell() {
           if (item.admin && profile.role !== "admin") return false;
           if (item.operations && !canAccessOperationsModules(profile.role)) return false;
           if ("employeeCosts" in item && item.employeeCosts && !canAccessEmployeeCosts(profile.role)) return false;
+          if ("infrastructure" in item && item.infrastructure && !canAccessInfrastructureCosts(profile.role)) return false;
           return true;
         }).map((item) => (
           <NavLink
@@ -98,7 +99,7 @@ export function AppShell() {
             className={({ isActive }) =>
               cn(
                 "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-[#D0D5DD] hover:bg-white/10 hover:text-white",
-                isActive && "bg-white/10 text-white shadow-[inset_3px_0_0_#6D28D9]",
+                isActive && "bg-[#6D28D9] text-white",
               )
             }
           >
@@ -127,24 +128,24 @@ export function AppShell() {
               {open ? <X className="size-4" /> : <Menu className="size-4" />}
             </button>
             <div className="min-w-48 flex-1">
-              <h1 className="text-lg font-semibold tracking-tight text-[#12141A]">{meta.title}</h1>
-              <p className="text-xs text-[#667085]">{meta.description}</p>
+              <h1 className="text-lg font-semibold leading-7 tracking-tight text-[#12141A]">{meta.title}</h1>
+              <p className="text-sm leading-5 text-[#667085]">{meta.description}</p>
             </div>
-            <select className="h-10 rounded-lg border border-[#D0D5DD] bg-white px-3 text-sm" value={period} onChange={(event) => setPeriod(event.target.value)} aria-label="Reporting period">
+            <select className="dash-control" value={period} onChange={(event) => setPeriod(event.target.value)} aria-label="Reporting period">
               {periods.map((value) => (
                 <option key={value} value={value}>
                   {periodLabel(value)}
                 </option>
               ))}
             </select>
-            <select className="h-10 rounded-lg border border-[#D0D5DD] bg-white px-3 text-sm" value={currency} onChange={(event) => setCurrency(event.target.value)} aria-label="Currency">
+            <select className="dash-control" value={currency} onChange={(event) => setCurrency(event.target.value)} aria-label="Currency">
               {CURRENCIES.map((value) => (
                 <option key={value} value={value}>
                   {value}
                 </option>
               ))}
             </select>
-            <select className="h-10 max-w-48 rounded-lg border border-[#D0D5DD] bg-white px-3 text-sm" value={visible.some((product) => product.id === productId) || (company && productId === "all") ? productId : "all"} onChange={(event) => setProductId(event.target.value)} aria-label="Product">
+            <select className="dash-control max-w-48" value={visible.some((product) => product.id === productId) || (company && productId === "all") ? productId : "all"} onChange={(event) => setProductId(event.target.value)} aria-label="Product">
               {company ? <option value="all">All products</option> : null}
               {visible.map((product) => (
                 <option key={product.id} value={product.id}>
@@ -153,7 +154,7 @@ export function AppShell() {
               ))}
             </select>
             {headerAction ? (
-              <button type="button" onClick={headerAction.onClick} className="h-10 rounded-lg border border-[#D0D5DD] bg-white px-3 text-sm font-medium text-[#344054] hover:bg-[#F8F9FC]">
+              <button type="button" onClick={headerAction.onClick} className="h-10 rounded-lg bg-[#6D28D9] px-3 text-sm font-medium text-white hover:bg-[#5B21B6]">
                 {headerAction.label}
               </button>
             ) : null}

@@ -7,7 +7,7 @@ import { LoadingBlock } from "@/components/states";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { FilterProvider } from "@/context/FilterContext";
 import { firebaseConfigured } from "@/lib/firebase";
-import { canAccessEmployeeCosts, canAccessOperationsModules } from "@/lib/permissions";
+import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules } from "@/lib/permissions";
 import LoginPage from "@/pages/LoginPage";
 
 const OverviewPage = lazy(() => import("@/pages/OverviewPage"));
@@ -43,6 +43,12 @@ function RequireEmployeeCosts({ children }: { children: ReactNode }) {
   return children;
 }
 
+function RequireInfrastructureCosts({ children }: { children: ReactNode }) {
+  const { profile } = useAuth();
+  if (!profile || !canAccessInfrastructureCosts(profile.role)) return <Navigate to="/" replace />;
+  return children;
+}
+
 export default function App() {
   if (!firebaseConfigured) {
     return <div className="grid min-h-screen place-items-center p-6 text-center"><div><h1 className="text-xl font-semibold">BayIQ needs Firebase configuration</h1><p className="mt-2 text-sm text-[#667085]">Copy .env.example to .env.local and set the project keys.</p></div></div>;
@@ -63,7 +69,7 @@ export default function App() {
                     <Route path="revenue" element={<RevenuePage />} />
                     <Route path="expenses" element={<ExpensesPage />} />
                     <Route path="employees" element={<RequireEmployeeCosts><EmployeesPage /></RequireEmployeeCosts>} />
-                    <Route path="infrastructure" element={<RequireOperationsModule><InfrastructurePage /></RequireOperationsModule>} />
+                    <Route path="infrastructure" element={<RequireInfrastructureCosts><InfrastructurePage /></RequireInfrastructureCosts>} />
                     <Route path="reports" element={<ReportsPage />} />
                     <Route path="settings" element={<SettingsPage />} />
                   </Route>

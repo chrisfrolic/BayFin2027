@@ -13,7 +13,7 @@ rules_version = '2';
 // employee_cost_lines/{id}: allocationId, employeeId, productId, employeeCode, name, designation, team, employmentStatus, financialPeriod, currency, amountMinor (this product's share only), percentBps (this product's share only), illustrative, status
 // common_employee_costs/{id}: teamId, financialPeriod, currency, name, headcount, unitCostMinor, monthlyCostMinor, allocations, allocationTotalMinor, productIds, illustrative, createdAt, updatedAt, createdBy
 // infrastructure_costs/{id}: name, infraCategory, amountMinor, currency, transactionDate, financialPeriod, vendor, description, allocationMethod, allocations, allocationTotalMinor, productIds, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status
-// infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor, totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
+// infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor (this product's allocated share), totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
 // expense_categories/{id} and revenue_categories/{id}: name, slug, sortOrder, active, createdAt
 // financial_summaries/{id}: calculated totals for one currency and month, scope company or product
 // settings/app: companyName, defaultCurrency, financialYearStartMonth, sampleData, optional closedThroughPeriod
@@ -547,7 +547,7 @@ service cloud.firestore {
     }
 
     match /infrastructure_lines/{id} {
-      allow read: if writerActive() && isAdminOrFinance();
+      allow read: if canReadProduct(resource.data.productId);
       allow create: if writerActive() && isAdminOrFinance() && validInfrastructureLine() && writePeriodOpen();
       allow update: if writerActive() && isAdminOrFinance() && validInfrastructureLine() && writePeriodOpen() && existingPeriodOpen();
       allow delete: if writerActive() && isAdmin();
