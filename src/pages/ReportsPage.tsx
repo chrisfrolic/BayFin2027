@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { formatBps, formatMoney } from "@shared/money";
-import { periodLabel, periodsBetween } from "@shared/periods";
+import { FIRST_REPORTING_PERIOD, latestReportingPeriod, periodLabel, periodsBetween, reportingPeriods } from "@shared/periods";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
@@ -28,8 +28,11 @@ export default function ReportsPage() {
   const { profile } = useAuth();
   const { currency, period, productId } = useFilters();
   const [report, setReport] = useState<(typeof REPORTS)[number][0]>("company");
-  const [start, setStart] = useState(period);
-  const [end, setEnd] = useState(period);
+  const openMonths = reportingPeriods();
+  const earliest = FIRST_REPORTING_PERIOD;
+  const latest = latestReportingPeriod();
+  const [start, setStart] = useState(period < earliest ? earliest : period);
+  const [end, setEnd] = useState(period > latest ? latest : period);
   const [categoryId, setCategoryId] = useState("all");
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
@@ -197,10 +200,14 @@ export default function ReportsPage() {
           </select>
         </label>
         <label className="text-sm font-medium">From
-          <input type="month" className={`${controlClass} mt-1`} value={start} onChange={(event) => setStart(event.target.value)} />
+          <select className={`${controlClass} mt-1`} value={openMonths.includes(start) ? start : earliest} onChange={(event) => setStart(event.target.value)} aria-label="Report start month">
+            {[...openMonths].reverse().map((value) => <option key={value} value={value}>{periodLabel(value)}</option>)}
+          </select>
         </label>
         <label className="text-sm font-medium">To
-          <input type="month" className={`${controlClass} mt-1`} value={end} onChange={(event) => setEnd(event.target.value)} />
+          <select className={`${controlClass} mt-1`} value={openMonths.includes(end) ? end : latest} onChange={(event) => setEnd(event.target.value)} aria-label="Report end month">
+            {[...openMonths].reverse().map((value) => <option key={value} value={value}>{periodLabel(value)}</option>)}
+          </select>
         </label>
         <label className="text-sm font-medium">Category
           <select className={`${controlClass} mt-1`} value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>

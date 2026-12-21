@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
   Layers,
@@ -16,13 +16,13 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { CURRENCIES } from "@shared/types";
-import { currentPeriod, periodLabel, shiftPeriod } from "@shared/periods";
+import { periodLabel, reportingPeriods } from "@shared/periods";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { ROLE_LABEL } from "@/lib/labels";
 import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, hasCompanyAccess } from "@/lib/permissions";
-import { listProducts } from "@/services/api";
+import { ensureOpenReportingMonth, listProducts } from "@/services/api";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -51,6 +51,7 @@ const META: Record<string, { title: string; description: string }> = {
 
 export function AppShell() {
   const { profile, signOutUser } = useAuth();
+  const client = useQueryClient();
   const { currency, period, productId, setCurrency, setPeriod, setProductId, headerAction } = useFilters();
   const [open, setOpen] = useState(false);
   const location = useLocation();
@@ -68,10 +69,20 @@ export function AppShell() {
     if (!visible.some((product) => product.id === productId)) setProductId(visible[0]?.id ?? "all");
   }, [profile, company, visible, productId, setProductId]);
 
-  const periods = useMemo(() => {
-    const values = [period, ...Array.from({ length: 18 }, (_, index) => shiftPeriod(currentPeriod(), -index))];
-    return [...new Set(values)].sort().reverse();
-  }, [period]);
+  const periods = reportingPeriods();
+  useEffect(() => {
+    if (!periods.includes(period)) setPeriod(periods[0]);
+  }, [period, periods, setPeriod]);
+  useEffect(() => {
+    if (!profile) return;
+    let cancelled = false;
+    void ensureOpenReportingMonth(profile.id).then((created) => {
+      if (!cancelled && created > 0) void client.invalidateQueries();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [profile, client]);
 
   const sidebar = (
     <div className="flex h-full flex-col bg-[#0B1220] text-white">

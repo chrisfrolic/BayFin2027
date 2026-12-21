@@ -6,7 +6,7 @@ import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
-import { periodLabel, periodsEnding } from "@shared/periods";
+import { openPeriodsEnding, periodLabel } from "@shared/periods";
 import { CURRENCIES, INFRA_CATEGORIES, type AllocationMethod, type FinancialSummary, type InfrastructureCost } from "@shared/types";
 import { TrendChart } from "@/components/charts";
 import { KpiCard } from "@/components/kpi-card";
@@ -61,7 +61,7 @@ export default function InfrastructurePage() {
     enabled: !!profile && !usingParents && (productId !== "all" || lineProductIds.length > 0 || products.isFetched),
     queryFn: () => listInfrastructureLines(currency, period, lineProductIds),
   });
-  const periods = periodsEnding(period, 6);
+  const periods = openPeriodsEnding(period, 6);
   const trend = useQuery({
     queryKey: ["summaries", "infra", currency, productId, lineProductIds.join("|"), periods.join("|")],
     enabled: !!profile && (usingParents || productId !== "all" || lineProductIds.length > 0 || products.isFetched),

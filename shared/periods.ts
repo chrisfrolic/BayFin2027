@@ -1,5 +1,64 @@
+/** First month offered in the reporting selector. Earlier months stay stored and are not listed. */
+export const FIRST_REPORTING_PERIOD = "2026-12";
+
 export function currentPeriod(now = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** Calendar month in Asia/Kolkata, matching the monthly reporting job. */
+export function reportingCalendarPeriod(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(now);
+  const year = parts.find((part) => part.type === "year")?.value;
+  const month = parts.find((part) => part.type === "month")?.value;
+  return `${year}-${month}`;
+}
+
+export function latestReportingPeriod(now = new Date()): string {
+  const current = reportingCalendarPeriod(now);
+  return current < FIRST_REPORTING_PERIOD ? FIRST_REPORTING_PERIOD : current;
+}
+
+/** Newest month first, from the latest open month back to December 2026. */
+export function reportingPeriods(now = new Date()): string[] {
+  const latest = latestReportingPeriod(now);
+  const periods: string[] = [];
+  let cursor = latest;
+  for (let guard = 0; guard < 240; guard += 1) {
+    periods.push(cursor);
+    if (cursor === FIRST_REPORTING_PERIOD) return periods;
+    cursor = shiftPeriod(cursor, -1);
+  }
+  return periods;
+}
+
+export function openPeriodsEnding(end: string, count: number): string[] {
+  return periodsEnding(end, count).filter((period) => period >= FIRST_REPORTING_PERIOD && period <= latestReportingPeriod());
+}
+
+/** December 2026 through the selected open month, oldest first. */
+export function reportingPeriodsAscending(end: string, now = new Date()): string[] {
+  const latest = latestReportingPeriod(now);
+  const stop = end > latest ? latest : end < FIRST_REPORTING_PERIOD ? FIRST_REPORTING_PERIOD : end;
+  const periods: string[] = [];
+  let cursor = FIRST_REPORTING_PERIOD;
+  for (let guard = 0; guard < 240; guard += 1) {
+    periods.push(cursor);
+    if (cursor === stop) return periods;
+    cursor = shiftPeriod(cursor, 1);
+  }
+  return periods;
+}
+
+export function resolveReportingPeriod(stored: string | null, seenLatest: string | null, now = new Date()): { period: string; seenLatest: string } {
+  const latest = latestReportingPeriod(now);
+  const open = new Set(reportingPeriods(now));
+  if (!seenLatest || seenLatest < latest) return { period: latest, seenLatest: latest };
+  if (stored && open.has(stored)) return { period: stored, seenLatest };
+  return { period: latest, seenLatest };
 }
 
 export function shiftPeriod(period: string, delta: number): string {

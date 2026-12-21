@@ -57,6 +57,35 @@ export function RevenueTrendChart({ points, currency }: { points: { period: stri
   );
 }
 
+export function RevenueExpenseTrendChart({
+  points,
+  currency,
+}: {
+  points: { period: string; revenueMinor: number; expenseMinor: number }[];
+  currency: string;
+}) {
+  const data = points.map((point) => ({ ...point, label: periodLabel(point.period) }));
+  return (
+    <div className="h-64 min-w-0">
+      <ResponsiveContainer width="100%" height="100%">
+        <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke="#EEF0F4" vertical={false} />
+          <XAxis dataKey="label" tick={axisTick} axisLine={false} tickLine={false} />
+          <YAxis tickFormatter={formatAxisMoney} tick={axisTick} axisLine={false} tickLine={false} width={52} />
+          <Tooltip
+            formatter={(value, name) => [formatMoney(Number(value ?? 0), currency), String(name)]}
+            labelStyle={{ color: "#12141A" }}
+            contentStyle={tooltipStyle}
+          />
+          <Legend />
+          <Bar dataKey="expenseMinor" name="Expenses" fill="#94A3B8" radius={[4, 4, 0, 0]} maxBarSize={24} />
+          <Line dataKey="revenueMinor" name="Revenue" stroke="#6D28D9" strokeWidth={2.5} dot={{ r: 3, fill: "#6D28D9" }} />
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
 export function ExpenseTrendChart({ points, currency }: { points: { period: string; expenseMinor: number }[]; currency: string }) {
   const data = points.map((point) => ({ ...point, label: periodLabel(point.period) }));
   return (

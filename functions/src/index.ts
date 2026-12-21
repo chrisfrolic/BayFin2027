@@ -7,6 +7,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { changeAction, writeAuditLog } from "./audit";
 import { beforeAccountCreated, beforeAccountSignedIn, recordFailedLogin, recordLogout } from "./auth";
 import { recomputePeriod } from "./recompute";
+import { openReportingMonths } from "./open-month";
 import { generateRecurringExpenses } from "./recurring";
 
 export { beforeAccountCreated, beforeAccountSignedIn, recordFailedLogin, recordLogout };
@@ -94,9 +95,19 @@ export const onExpenseWritten = onDocumentWrittenWithAuthContext("expenses/{id}"
 export const generateMonthlyRecurringExpenses = onSchedule(
   { schedule: "15 0 1 * *", timeZone: "Asia/Kolkata", region: "asia-south1" },
   async () => {
-    await generateRecurringExpenses(currentFinancialPeriod());
+    await openReportingMonths(currentFinancialPeriod());
   },
 );
+
+export const openReportingMonth = onCall({ region: "asia-south1" }, async (request) => {
+  if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Sign in required.");
+  const profile = await getFirestore().collection("users").doc(request.auth.uid).get();
+  if (!profile.exists || profile.data()?.disabled === true) {
+    throw new HttpsError("permission-denied", "An active account is required.");
+  }
+  const created = await openReportingMonths(currentFinancialPeriod());
+  return { created };
+});
 export const onInfrastructureWritten = onDocumentWrittenWithAuthContext("infrastructure_costs/{id}", async (event) => {
   await auditWrite("infrastructure_costs", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
   await refresh(event.data?.before.data(), event.data?.after.data());

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { currentPeriod } from "@shared/periods";
+import { latestReportingPeriod, resolveReportingPeriod } from "@shared/periods";
 import type { HeaderAction } from "@/components/shell-types";
 
 interface Filters {
@@ -15,19 +15,39 @@ interface Filters {
 
 const FilterContext = createContext<Filters | null>(null);
 
+const SEEN_LATEST_KEY = "bayiq-seen-latest-period";
+
 function stored(key: string, fallback: string) {
   return localStorage.getItem(key) || fallback;
 }
 
+function initialPeriod(): string {
+  const resolved = resolveReportingPeriod(localStorage.getItem("bayiq-period"), localStorage.getItem(SEEN_LATEST_KEY));
+  localStorage.setItem(SEEN_LATEST_KEY, resolved.seenLatest);
+  return resolved.period;
+}
+
 export function FilterProvider({ children }: { children: ReactNode }) {
   const [currency, setCurrencyState] = useState(() => stored("bayiq-currency", "USD"));
-  const [period, setPeriodState] = useState(() => stored("bayiq-period", currentPeriod()));
+  const [period, setPeriodState] = useState(initialPeriod);
   const [productId, setProductState] = useState(() => stored("bayiq-product", "all"));
   const [headerAction, setHeaderAction] = useState<HeaderAction | null>(null);
 
   useEffect(() => localStorage.setItem("bayiq-currency", currency), [currency]);
   useEffect(() => localStorage.setItem("bayiq-period", period), [period]);
   useEffect(() => localStorage.setItem("bayiq-product", productId), [productId]);
+  useEffect(() => {
+    const tick = () => {
+      const latest = latestReportingPeriod();
+      const seen = localStorage.getItem(SEEN_LATEST_KEY);
+      if (seen && seen >= latest) return;
+      localStorage.setItem(SEEN_LATEST_KEY, latest);
+      setPeriodState(latest);
+    };
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const value = useMemo<Filters>(
     () => ({

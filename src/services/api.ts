@@ -14,10 +14,11 @@ import {
 import { commonEmployeeGroupName, commonEmployeeTeamId, compareEmployeeCostNames } from "@shared/employee-costs";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeCostType, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, planRecurringFutureUpdate, recurringOccurrenceId, seriesFromExpense, seriesTemplateFromExpense } from "@shared/recurring-expenses";
 import { prepareAllocation, summaryDocId } from "@shared/finance";
-import { normalizeRole, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
+import { CURRENCIES, normalizeRole, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
 import { httpsCallable } from "firebase/functions";
 import { auth, database, functions } from "@/lib/firebase";
-import { currentPeriod } from "@shared/periods";
+import { carriedRecordId, carriedTransactionDate, infrastructureToCarry } from "@shared/open-month";
+import { FIRST_REPORTING_PERIOD, currentPeriod, latestReportingPeriod, previousPeriod, shiftPeriod } from "@shared/periods";
 import { canAccessInfrastructureCosts, canViewInfrastructureProduct, canViewProductEmployeeShares } from "@/lib/permissions";
 import { slugify } from "@/lib/utils";
 
@@ -750,6 +751,7 @@ export async function listInfrastructureLines(currency: string, period: string, 
 export async function saveInfrastructure(
   input: Omit<InfrastructureCost, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds"> & { previousLineIds?: string[] },
   actor: string,
+  recompute = true,
 ): Promise<void> {
   await requireOperationsProfile();
   const now = new Date().toISOString();
@@ -799,7 +801,7 @@ export async function saveInfrastructure(
     batch.set(doc(database(), "infrastructure_lines", `${input.id}_${slice.productId}`), line);
   }
   await batch.commit();
-  await recomputePeriod(input.currency, input.financialPeriod);
+  if (recompute) await recomputePeriod(input.currency, input.financialPeriod);
 }
 
 export async function voidInfrastructure(record: InfrastructureCost): Promise<void> {
@@ -1057,10 +1059,95 @@ export async function carryForwardAllocations(currency: string, from: string, to
   return created;
 }
 
+export async function carryForwardInfrastructure(currency: string, from: string, to: string, actor: string): Promise<number> {
+  if (to <= FIRST_REPORTING_PERIOD) return 0;
+  await requireOperationsProfile();
+  const [previous, existing] = await Promise.all([listInfrastructure(currency, from), listInfrastructure(currency, to)]);
+  const selected = new Set(infrastructureToCarry(previous, existing, to).map((item) => item.id));
+  const now = new Date().toISOString();
+  let created = 0;
+  for (const source of previous) {
+    if (!selected.has(source.id)) continue;
+    await saveInfrastructure({
+      id: carriedRecordId(source.id, to),
+      name: source.name,
+      infraCategory: source.infraCategory,
+      amountMinor: source.amountMinor,
+      currency: source.currency,
+      transactionDate: carriedTransactionDate(source.transactionDate, to),
+      financialPeriod: to,
+      vendor: source.vendor,
+      description: source.description,
+      allocationMethod: source.allocationMethod,
+      allocations: source.allocations.map((slice) => ({ ...slice })),
+      notes: source.notes,
+      illustrative: source.illustrative,
+      createdBy: actor,
+      createdAt: now,
+      status: "posted",
+      previousLineIds: [],
+    }, actor, false);
+    created += 1;
+  }
+  if (created > 0) await recomputePeriod(currency, to);
+  return created;
+}
+
+const openMonthRuns = new Map<string, Promise<number>>();
+
+export async function ensureOpenReportingMonth(actor: string): Promise<number> {
+  const latest = latestReportingPeriod();
+  const cached = openMonthRuns.get(latest);
+  if (cached) return cached;
+  const pending = openReportingMonth(actor, latest).catch(() => 0).finally(() => {
+    setTimeout(() => openMonthRuns.delete(latest), 60_000);
+  });
+  openMonthRuns.set(latest, pending);
+  return pending;
+}
+
+async function openReportingMonth(actor: string, latest: string): Promise<number> {
+  if (functions) {
+    try {
+      const result = await httpsCallable(functions, "openReportingMonth")({});
+      const data = result.data as { created?: number };
+      return data.created ?? 0;
+    } catch {
+      // The scheduled function is the shared path. Admin and HR / Finance can still open the month from the client.
+    }
+  }
+  const profile = await currentProfile();
+  if (!profile || (profile.role !== "admin" && profile.role !== "hr_finance")) return 0;
+  let created = 0;
+  for (const currency of CURRENCIES) {
+    await ensureRecurringExpenses(currency, latest).catch(() => 0);
+    let cursor = shiftPeriod(FIRST_REPORTING_PERIOD, 1);
+    for (let guard = 0; cursor <= latest && guard < 240; guard += 1) {
+      const from = previousPeriod(cursor);
+      created += await carryForwardAllocations(currency, from, cursor, actor);
+      created += await carryForwardInfrastructure(currency, from, cursor, actor);
+      cursor = shiftPeriod(cursor, 1);
+    }
+  }
+  return created;
+}
+
 export async function getSummary(currency: string, period: string, productId: string | null): Promise<FinancialSummary | null> {
   const snap = await getDoc(doc(database(), "financial_summaries", summaryDocId(currency, period, productId)));
   if (!snap.exists()) return null;
   return { id: snap.id, ...(snap.data() as Omit<FinancialSummary, "id">) };
+}
+
+/** Missing summary documents fail Firestore reads because the rule checks resource.data. Treat that as no record. */
+export async function getSummaryIfPresent(currency: string, period: string, productId: string | null): Promise<FinancialSummary | null> {
+  try {
+    return await getSummary(currency, period, productId);
+  } catch (error) {
+    const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+    const message = error instanceof Error ? error.message : "";
+    if (code.includes("permission-denied") || code.includes("not-found") || /permission|not found/i.test(message)) return null;
+    throw error;
+  }
 }
 
 export async function recomputePeriod(currency: string, period: string): Promise<FinancialSummary> {
