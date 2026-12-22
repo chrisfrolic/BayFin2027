@@ -45,7 +45,7 @@ export default function ReportsPage() {
     enabled: !!profile,
     queryFn: async (): Promise<Record<string, string>[]> => {
       if (!profile) return [];
-      const summaries = await Promise.all(periods.map((item) => getSummary(currency, item, company && productId === "all" ? null : productId === "all" ? null : productId)));
+      const summaries = await Promise.all(periods.map((item) => getSummary(currency, item, company && productId === "all" ? null : productId === "all" ? profile.productIds[0] ?? null : productId)));
       if (report === "company" || report === "contribution" || report === "product" || report === "categories") {
         return summaries.flatMap((summary, index): Record<string, string>[] => {
           if (!summary) return [];
@@ -181,7 +181,6 @@ export default function ReportsPage() {
         Designation: visibleEmployeeCostDesignation(line, showCommonHeadcount, commonHeadcountById),
         Status: line.employmentStatus,
         "Allocated cost": majorUnits(line.amountMinor),
-        "Allocated share": Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "",
         Currency: line.currency,
       }));
     },

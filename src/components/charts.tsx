@@ -226,7 +226,7 @@ export function DonutChart({
           const share = total === 0 ? null : Math.round((slice.amountMinor * 1000) / total) / 10;
           const content = (
             <>
-              <span className="size-2.5 rounded-full" style={{ background: CHART_COLORS[index % CHART_COLORS.length] }} />
+              <span className={`size-2.5 rounded-full chart-dot-${index % CHART_COLORS.length}`} />
               <span className="min-w-0 flex-1 truncate text-sm text-[#344054]">{slice.label}</span>
               <span className="text-sm font-medium tabular-nums text-[#12141A]">{formatMoney(slice.amountMinor, currency)}</span>
               <span className="w-12 text-right text-xs text-[#667085]">{share == null ? "—" : `${share.toFixed(1)}%`}</span>

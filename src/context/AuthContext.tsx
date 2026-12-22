@@ -1,4 +1,4 @@
-import { onAuthStateChanged, signOut, type User } from "firebase/auth";
+import { onAuthStateChanged, reload, signOut, type User } from "firebase/auth";
 import { doc, getDoc, onSnapshot } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -9,7 +9,9 @@ interface AuthState {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
+  emailVerified: boolean;
   signOutUser: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -40,6 +42,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!snapshot.exists()) {
             setProfile(null);
             setLoading(false);
+            if (next.emailVerified && functions) {
+              void httpsCallable(functions, "completeViewerProvision")().catch(() => undefined);
+            }
             return;
           }
           const data = snapshot.data() as Omit<UserProfile, "id">;
@@ -68,6 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       profile,
       loading,
+      emailVerified: user?.emailVerified === true,
       signOutUser: async () => {
         if (functions) {
           try {
@@ -77,6 +83,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
         if (auth) await signOut(auth);
+      },
+      refreshUser: async () => {
+        if (!auth?.currentUser) return;
+        await reload(auth.currentUser);
+        await auth.currentUser.getIdToken(true);
+        setUser(auth.currentUser);
       },
     }),
     [user, profile, loading],

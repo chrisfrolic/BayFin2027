@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { beforeUserCreated, beforeUserSignedIn } from "firebase-functions/v2/identity";
 import { writeAuditLog } from "./audit";
+import { assertAppCheck, callableSecurity, requireVerifiedEmail } from "./callable-auth";
 
 const ALLOWED_SIGNUP_DOMAIN = "targetbay.com";
 
@@ -60,7 +62,9 @@ export const beforeAccountSignedIn = beforeUserSignedIn(async (event) => {
     if (!emailAllowed(user.email)) {
       throw new HttpsError("permission-denied", "Ask an administrator to create a TargetBay account.");
     }
-    await provisionViewer(user.uid, user.email ?? "", user.displayName ?? "");
+    if (user.emailVerified === true) {
+      await provisionViewer(user.uid, user.email ?? "", user.displayName ?? "");
+    }
   }
   await writeAuditLog({
     action: "login",
@@ -71,7 +75,32 @@ export const beforeAccountSignedIn = beforeUserSignedIn(async (event) => {
   });
 });
 
-export const recordLogout = onCall({ region: "asia-south1" }, async (request) => {
+export const completeViewerProvision = onCall(callableSecurity, async (request) => {
+  assertAppCheck(request);
+  const uid = requireVerifiedEmail(request);
+  const email = typeof request.auth?.token.email === "string" ? request.auth.token.email : "";
+  if (!emailAllowed(email)) {
+    throw new HttpsError("permission-denied", "Ask an administrator to create a TargetBay account.");
+  }
+  const profile = await getFirestore().collection("users").doc(uid).get();
+  if (profile.exists && profile.data()?.disabled === true) {
+    throw new HttpsError("permission-denied", "This account is disabled.");
+  }
+  if (!profile.exists) {
+    await provisionViewer(uid, email, typeof request.auth?.token.name === "string" ? request.auth.token.name : "");
+    await writeAuditLog({
+      action: "viewer_provisioned",
+      collection: "users",
+      documentId: uid,
+      actor: uid,
+      authType: "app_user",
+    });
+  }
+  return { ok: true };
+});
+
+export const recordLogout = onCall(callableSecurity, async (request) => {
+  assertAppCheck(request);
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Sign in required.");
   await writeAuditLog({
     action: "logout",
@@ -83,25 +112,28 @@ export const recordLogout = onCall({ region: "asia-south1" }, async (request) =>
   return { ok: true };
 });
 
-export const recordFailedLogin = onCall({ region: "asia-south1" }, async (request) => {
+export const recordFailedLogin = onCall(callableSecurity, async (request) => {
+  assertAppCheck(request);
   const email = typeof request.data?.email === "string" ? request.data.email.trim().toLowerCase() : "";
   if (!email || email.length > 160 || !email.includes("@")) {
     throw new HttpsError("invalid-argument", "A valid email is required.");
   }
-  const key = email.replace(/[^a-z0-9@._-]/g, "_");
+  const key = createHash("sha256").update(email).digest("hex");
   const reference = getFirestore().collection("auth_rate_limits").doc(key);
   const allowed = await getFirestore().runTransaction(async (transaction) => {
     const snap = await transaction.get(reference);
     const last = typeof snap.data()?.at === "number" ? snap.data()?.at as number : 0;
-    if (Date.now() - last < 10_000) return false;
-    transaction.set(reference, { at: Date.now() });
+    const count = typeof snap.data()?.count === "number" ? snap.data()?.count as number : 0;
+    if (Date.now() - last < 30_000) return false;
+    if (count >= 20 && Date.now() - last < 15 * 60_000) return false;
+    transaction.set(reference, { at: Date.now(), count: Date.now() - last > 15 * 60_000 ? 1 : count + 1 });
     return true;
   });
   if (!allowed) return { ok: true };
   await writeAuditLog({
     action: "login_failed",
     collection: "auth",
-    documentId: email,
+    documentId: key.slice(0, 16),
     actor: "",
     authType: "unauthenticated",
   });

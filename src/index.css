@@ -100,6 +100,20 @@ textarea {
   line-height: 1.25rem;
 }
 
+.dash-table-default { min-width: 720px; }
+.dash-table-medium { min-width: 760px; }
+.dash-table-wide { min-width: 860px; }
+.dash-table-narrow { min-width: 420px; }
+
+.chart-dot-0 { background: #6d28d9; }
+.chart-dot-1 { background: #0f766e; }
+.chart-dot-2 { background: #b45309; }
+.chart-dot-3 { background: #1d4ed8; }
+.chart-dot-4 { background: #be123c; }
+.chart-dot-5 { background: #475569; }
+.chart-dot-6 { background: #7c3aed; }
+.chart-dot-7 { background: #0369a1; }
+
 .dash-table th {
   padding: 0.625rem 0.75rem;
   text-align: left;

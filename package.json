@@ -9,9 +9,17 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:rules": "firebase emulators:exec --only firestore --project bayfin2027 \"npx vitest run --config vitest.rules.config.ts\"",
+    "test:rules": "firebase emulators:exec --only firestore,storage --project bayfin2027 \"npx vitest run --config vitest.rules.config.ts\"",
     "emulators": "npm --prefix functions run build && npx firebase-tools emulators:start --project bayfin2027",
-    "deploy": "npm run build && npx firebase-tools deploy --only hosting --project bayfin2027"
+    "deploy": "node scripts/assert-deploy-target.mjs",
+    "deploy:check": "node scripts/assert-deploy-target.mjs",
+    "deploy:firestore": "node scripts/assert-deploy-target.mjs --project bayfin2027 --only firestore:rules",
+    "deploy:storage": "node scripts/assert-deploy-target.mjs --project bayfin2027 --only storage",
+    "deploy:functions": "node scripts/assert-deploy-target.mjs --project bayfin2027 --only functions",
+    "deploy:hosting": "node scripts/assert-deploy-target.mjs --project bayfin2027 --only hosting",
+    "migrate:financials:dry-run": "node scripts/sanitize-historical-financials.mjs",
+    "migrate:financials:production-read-only": "node scripts/sanitize-historical-financials.mjs --production-read-only --i-approve-production-read",
+    "migrate:financials:emulator": "firebase emulators:exec --only firestore --project demo-bayiq \"node scripts/run-historical-dry-run.mjs\""
   },
   "overrides": {
     "unzipper": "0.12.5",

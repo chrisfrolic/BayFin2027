@@ -40,9 +40,10 @@ export function InsightStat({ label, value }: { label: string; value: string }) 
 }
 
 export function DashboardTable({ children, minWidth = 720 }: { children: ReactNode; minWidth?: number }) {
+  const widthClass = minWidth >= 860 ? "dash-table-wide" : minWidth >= 760 ? "dash-table-medium" : minWidth <= 420 ? "dash-table-narrow" : "dash-table-default";
   return (
     <div className="dash-table-wrap">
-      <table className="dash-table" style={{ minWidth }}>
+      <table className={`dash-table ${widthClass}`}>
         {children}
       </table>
     </div>

@@ -19,7 +19,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { ALLOCATION_LABEL, COST_TYPE_LABEL, EXPENSE_TYPE_LABEL, RECURRENCE_STATUS_LABEL } from "@/lib/labels";
-import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead } from "@/lib/permissions";
+import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, importExpenseRecords, importWrittenCount, listCategories, listExpenseLines, listExpenses, listProducts, newId, saveExpense, setRecurrenceStatus, voidExpense } from "@/services/api";
 import { toast } from "sonner";
@@ -133,7 +133,12 @@ export default function ExpensesPage() {
   function start(record?: ExpenseRecord) {
     setEditing(record ?? null);
     setMethod(record?.allocationMethod ?? (record?.expenseType === "direct" ? "direct" : "percentage"));
-    setRows(record && record.allocations.length > 0 ? record.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) : [emptyRow()]);
+    const defaultProduct = productId !== "all" && (!productHead || profile?.productIds.includes(productId))
+      ? productId
+      : productHead && (profile?.productIds.length ?? 0) === 1
+        ? profile?.productIds[0] ?? ""
+        : "";
+    setRows(record && record.allocations.length > 0 ? record.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) : [{ productId: defaultProduct, percent: defaultProduct ? "100" : "", amount: "" }]);
     form.reset({
       name: record?.name ?? "",
       categoryId: record?.categoryId ?? categories.data?.[0]?.id ?? "",
@@ -160,6 +165,9 @@ export default function ExpensesPage() {
       amountMinor = parseMoneyToMinor(values.amount);
       if (amountMinor === 0) throw new Error("Amount cannot be zero.");
       const allocations = rowsToAllocation({ amountMinor, expenseType: values.expenseType, method: values.expenseType === "direct" ? "direct" : method, rows, revenueWeights: weights });
+      if (productHead && !ownsAssignedProducts(profile, allocations.map((slice) => slice.productId))) {
+        throw new Error("Product Heads can add expenses only for assigned products.");
+      }
       setPending(true);
       await saveExpense({
         id: editing?.id ?? newId("expenses"),
@@ -297,9 +305,8 @@ export default function ExpensesPage() {
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search expenses" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-expenses-${period}.csv`, exportRows)}>Export CSV</Button>
         <Button variant="secondary" onClick={() => void exportExcel(`bayiq-expenses-${period}.xlsx`, exportRows, "Expenses")}>Export Excel</Button>
-        {writable && (usingParents || productHead) ? <Button onClick={() => start()}>Add expense</Button> : null}
+        {writable ? <Button onClick={() => start()}>Add expense</Button> : <span className="text-sm text-[#667085]">Read only</span>}
         {writable && !usingParents && !productHead ? <span className="text-sm text-[#667085]">Choose All products to edit shared expenses.</span> : null}
-        {!writable ? <span className="text-sm text-[#667085]">Read only</span> : null}
       </div>
       {writable ? (
         <FinanceImportCard

@@ -139,7 +139,7 @@ export default function WorkspacePage() {
 
       <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3">
         <DashboardPanel title="Employee cost breakdown" description="Allocated shares for this product. Totals are not full salaries.">
-          {!sharesEnabled ? <p className="dash-muted">Individual shares are visible for products assigned to this account.</p> : null}
+          {!sharesEnabled ? <p className="dash-muted">Named shares stay with Admin, HR / Finance, and assigned Product Heads. This view shows the product total only.</p> : null}
           {shares.isLoading ? <p className="dash-muted">Loading allocated employees…</p> : null}
           {shares.error ? <ErrorNote message={errorMessage(shares.error)} /> : null}
           {sharesEnabled && !shares.isLoading && !shares.error ? (
@@ -162,7 +162,7 @@ export default function WorkspacePage() {
 
       <section className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
         <DashboardPanel title="Employee cost shares" description="People with cost allocated to this product. The amount is this product's share, not the person's total cost.">
-          {!sharesEnabled ? <p className="dash-muted">Individual shares are visible for products assigned to this account.</p> : null}
+          {!sharesEnabled ? <p className="dash-muted">Named shares stay with Admin, HR / Finance, and assigned Product Heads. This view shows the product total only.</p> : null}
           {shares.isLoading ? <p className="dash-muted">Loading allocated employees…</p> : null}
           {shares.error ? <ErrorNote message={errorMessage(shares.error)} /> : null}
           {sharesEnabled && !shares.isLoading && !shares.error ? (
@@ -180,7 +180,6 @@ export default function WorkspacePage() {
                         <th>Designation</th>
                         <th>Employment Status</th>
                         <th className="num">Allocated share</th>
-                        <th className="num">Allocation Percentage</th>
                         <th>Month</th>
                       </tr>
                     </thead>
@@ -191,7 +190,6 @@ export default function WorkspacePage() {
                           <td>{visibleEmployeeCostDesignation(line, showCommonHeadcount, commonHeadcountById) || "—"}</td>
                           <td>{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
                           <td className="num">{formatMoney(line.amountMinor, currency)}</td>
-                          <td className="num">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
                           <td>{periodLabel(line.financialPeriod)}</td>
                         </tr>
                       ))}

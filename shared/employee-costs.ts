@@ -74,8 +74,9 @@ export function visibleEmployeeCostDesignation(
 }
 
 /**
- * One document per product share. Each document carries that product's amount and
- * its own percentage only, never the employee monthly total or another product's share.
+ * One document per product share. Each document carries that product's amount only.
+ * Allocation percentages stay on HR salary records so a share amount cannot be
+ * inverted into the employee monthly total.
  */
 export function buildEmployeeCostLines(input: EmployeeCostLineInput): EmployeeCostLine[] {
   return input.allocations.map((slice) => ({
@@ -91,7 +92,6 @@ export function buildEmployeeCostLines(input: EmployeeCostLineInput): EmployeeCo
     financialPeriod: input.financialPeriod,
     currency: input.currency,
     amountMinor: slice.amountMinor,
-    percentBps: slice.percentBps ?? 0,
     illustrative: input.illustrative,
     status: input.status,
   }));
@@ -119,7 +119,6 @@ export function employeeCostLineBody(line: EmployeeCostLine): Omit<EmployeeCostL
     financialPeriod: line.financialPeriod,
     currency: line.currency,
     amountMinor: line.amountMinor,
-    percentBps: line.percentBps,
     illustrative: line.illustrative,
     status: line.status,
   };

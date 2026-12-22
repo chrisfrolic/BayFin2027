@@ -4,13 +4,14 @@ import { onDocumentWrittenWithAuthContext } from "firebase-functions/v2/firestor
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { getFirestore } from "firebase-admin/firestore";
-import { changeAction, writeAuditLog } from "./audit";
-import { beforeAccountCreated, beforeAccountSignedIn, recordFailedLogin, recordLogout } from "./auth";
+import { changeAction, changedKeys, writeAuditLog } from "./audit";
+import { beforeAccountCreated, beforeAccountSignedIn, completeViewerProvision, recordFailedLogin, recordLogout } from "./auth";
+import { assertAppCheck, callableSecurity, requireVerifiedEmail } from "./callable-auth";
 import { recomputePeriod } from "./recompute";
 import { openReportingMonths } from "./open-month";
 import { generateRecurringExpenses } from "./recurring";
 
-export { beforeAccountCreated, beforeAccountSignedIn, recordFailedLogin, recordLogout };
+export { beforeAccountCreated, beforeAccountSignedIn, completeViewerProvision, recordFailedLogin, recordLogout };
 
 function currentFinancialPeriod(now = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -62,6 +63,7 @@ async function auditWrite(
     financialPeriod: typeof data.financialPeriod === "string" ? data.financialPeriod : "",
     actor,
     authType,
+    changedKeys: changedKeys(before, after),
   });
 }
 
@@ -99,11 +101,13 @@ export const generateMonthlyRecurringExpenses = onSchedule(
   },
 );
 
-export const openReportingMonth = onCall({ region: "asia-south1" }, async (request) => {
-  if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Sign in required.");
-  const profile = await getFirestore().collection("users").doc(request.auth.uid).get();
-  if (!profile.exists || profile.data()?.disabled === true) {
-    throw new HttpsError("permission-denied", "An active account is required.");
+export const openReportingMonth = onCall(callableSecurity, async (request) => {
+  assertAppCheck(request);
+  const uid = requireVerifiedEmail(request);
+  const profile = await getFirestore().collection("users").doc(uid).get();
+  const role = profile.data()?.role;
+  if (!profile.exists || profile.data()?.disabled === true || (role !== "admin" && role !== "hr_finance")) {
+    throw new HttpsError("permission-denied", "Only Admin and HR / Finance can open a reporting month.");
   }
   const created = await openReportingMonths(currentFinancialPeriod());
   return { created };
@@ -141,14 +145,15 @@ export const onUserWritten = onDocumentWrittenWithAuthContext("users/{id}", asyn
   await auditWrite("users", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
 });
 
-export const recomputePeriodCallable = onCall({ region: "asia-south1" }, async (request) => {
-  if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Sign in required.");
+export const recomputePeriodCallable = onCall(callableSecurity, async (request) => {
+  assertAppCheck(request);
+  const uid = requireVerifiedEmail(request);
   const currency = typeof request.data?.currency === "string" ? request.data.currency : "";
   const period = typeof request.data?.period === "string" ? request.data.period : "";
   if (!/^[A-Z]{3}$/.test(currency) || !/^[0-9]{4}-[0-9]{2}$/.test(period)) {
     throw new HttpsError("invalid-argument", "Currency and month are required.");
   }
-  const profile = await getFirestore().collection("users").doc(request.auth.uid).get();
+  const profile = await getFirestore().collection("users").doc(uid).get();
   const role = profile.data()?.role;
   if (!profile.exists || profile.data()?.disabled === true || (role !== "admin" && role !== "hr_finance")) {
     throw new HttpsError("permission-denied", "Only Admin and HR / Finance can recalculate a month.");

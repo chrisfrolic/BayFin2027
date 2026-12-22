@@ -204,7 +204,8 @@ export interface EmployeeCostLine {
   financialPeriod: string;
   currency: string;
   amountMinor: number;
-  percentBps: number;
+  /** Present only on legacy share documents. New writes omit this field so salary cannot be inferred. */
+  percentBps?: number;
   illustrative: boolean;
   status: RecordStatus;
 }

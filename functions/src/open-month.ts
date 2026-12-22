@@ -144,7 +144,7 @@ async function carryInfrastructure(db: Firestore, currency: string, from: string
         infraCategory: source.infraCategory,
         name: source.name,
         amountMinor: slice.amountMinor,
-        totalAmountMinor: source.amountMinor,
+        totalAmountMinor: slice.amountMinor,
         currency: source.currency,
         transactionDate,
         financialPeriod: to,

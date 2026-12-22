@@ -17,6 +17,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["shared/**/*.test.ts", "src/**/*.test.ts"],
+    include: ["shared/**/*.test.ts", "src/**/*.test.ts", "functions/src/**/*.test.ts"],
   },
 });

@@ -17,7 +17,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { EMPLOYMENT_LABEL } from "@/lib/labels";
-import { canManageAssignedEmployees, canViewCommonHeadcount, canViewSalaries, employeeShareProductIds, isProductHead, salaryRegisterVisible } from "@/lib/permissions";
+import { canManageAssignedEmployees, canViewAllocationPercent, canViewCommonHeadcount, canViewSalaries, employeeShareProductIds, isProductHead, salaryRegisterVisible } from "@/lib/permissions";
 import { readImportRows } from "@/lib/import-file";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { carryForwardAllocations, getSummary, listAllocations, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listProducts, newId, saveAllocation, saveCommonEmployeeCost, saveEmployee } from "@/services/api";
@@ -40,6 +40,7 @@ export default function EmployeesPage() {
   const allowed = profile ? canManageAssignedEmployees(profile) : false;
   const writable = profile ? canViewSalaries(profile.role) : false;
   const companyRegister = profile ? canViewSalaries(profile.role) : false;
+  const showSharePercent = profile ? canViewAllocationPercent(profile.role) : false;
   const productHead = profile ? isProductHead(profile.role) : false;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -342,7 +343,6 @@ export default function EmployeesPage() {
           Product: selectedProductName,
           Status: employee.employmentStatus,
           "Allocated cost": majorUnits(slice?.amountMinor ?? 0),
-          "Allocated share": `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`,
           Currency: currency,
         };
       });
@@ -356,7 +356,6 @@ export default function EmployeesPage() {
           Product: selectedProductName,
           Status: "active",
           "Allocated cost": majorUnits(slice.amountMinor),
-          "Allocated share": `${((slice.percentBps ?? 0) / 100).toFixed(0)}%`,
           Currency: currency,
         });
       }
@@ -446,7 +445,7 @@ export default function EmployeesPage() {
               <th className="px-3 py-3 font-medium whitespace-nowrap">Product</th>
               <th className="px-3 py-3 font-medium whitespace-nowrap">Status</th>
               <th className="w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap">{register ? "Monthly cost" : "Allocated cost"}</th>
-              <th className={`px-3 py-3 font-medium whitespace-nowrap ${register ? "w-[32%]" : "w-[1%] text-right"}`}>{register ? period : "Share"}</th>
+              {register || showSharePercent ? <th className={`px-3 py-3 font-medium whitespace-nowrap ${register ? "w-[32%]" : "w-[1%] text-right"}`}>{register ? period : "Share"}</th> : null}
               <th className="w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
@@ -463,9 +462,11 @@ export default function EmployeesPage() {
                     <td className="px-3 py-3.5 whitespace-nowrap">{register ? "Common" : selectedProductName}</td>
                     <td className="px-3 py-3.5 whitespace-nowrap">Active</td>
                     <td className="w-[1%] px-3 py-3.5 text-right tabular-nums whitespace-nowrap">{formatMoney(register ? team.monthlyCostMinor : slice?.amountMinor ?? 0, currency)}</td>
+                    {register || showSharePercent ? (
                     <td className={`px-3 py-3.5 ${register ? "w-[32%]" : "w-[1%] text-right tabular-nums whitespace-nowrap"}`}>
                       {register ? <AllocationPills allocations={team.allocations} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}
                     </td>
+                    ) : null}
                     <td className="w-[1%] px-3 py-3.5 text-right whitespace-nowrap">
                       {writable ? <button type="button" className="text-[#344054]" onClick={() => startCommon(team)}>Edit</button> : null}
                     </td>
@@ -483,9 +484,11 @@ export default function EmployeesPage() {
                   <td className="px-3 py-3.5 whitespace-nowrap">{register ? employee.team : selectedProductName}</td>
                   <td className="px-3 py-3.5 whitespace-nowrap">{EMPLOYMENT_LABEL[employee.employmentStatus]}</td>
                   <td className="w-[1%] px-3 py-3.5 text-right tabular-nums whitespace-nowrap">{formatMoney(register ? employee.monthlyCostMinor : slice?.amountMinor ?? 0, register ? employee.currency : currency)}</td>
+                  {register || showSharePercent ? (
                   <td className={`px-3 py-3.5 ${register ? "w-[32%]" : "w-[1%] text-right tabular-nums whitespace-nowrap"}`}>
                     {register ? <AllocationPills allocations={allocation?.allocations ?? []} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}
                   </td>
+                  ) : null}
                   <td className="w-[1%] px-3 py-3.5 text-right whitespace-nowrap">
                     {writable ? (
                       <div className="inline-flex items-center justify-end gap-3">
@@ -589,7 +592,6 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
     Product: productName(line.productId),
     Status: line.employmentStatus,
     "Allocated cost": majorUnits(line.amountMinor),
-    "Allocated share": Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "",
     Currency: line.currency,
   }));
 
@@ -597,6 +599,9 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
     return <EmptyState title="Employee costs are restricted" body="Your account is not assigned to a product. Admin and HR / Finance can open the full payroll register." />;
   }
   if (productIds.length === 0) {
+    if (!isProductHead(profile.role)) {
+      return <EmptyState title="Named employee costs are restricted" body="Viewers can see product employee-cost totals on the dashboard. Individual names and shares stay with Admin, HR / Finance, and assigned Product Heads." />;
+    }
     return <EmptyState title="Employee costs are restricted" body="You can view employee cost shares only for your assigned products." />;
   }
   if (lines.isLoading) return <LoadingBlock />;
@@ -617,7 +622,7 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[720px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{["ID", "Name", "Designation", "Product", "Status", "Allocated cost", "Share"].map((label) => <th key={label} className={label === "Allocated cost" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
+              <tr>{["ID", "Name", "Designation", "Product", "Status", "Allocated cost"].map((label) => <th key={label} className={label === "Allocated cost" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
             </thead>
             <tbody>
               {visible.map((line) => (
@@ -628,7 +633,6 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
                   <td className="px-3 py-3">{productName(line.productId)}</td>
                   <td className="px-3 py-3">{EMPLOYMENT_LABEL[line.employmentStatus]}</td>
                   <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(line.amountMinor, line.currency)}</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{Number.isFinite(line.percentBps) ? `${(line.percentBps / 100).toFixed(0)}%` : "—"}</td>
                 </tr>
               ))}
             </tbody>

@@ -1,14 +1,13 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Server } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
-import { openPeriodsEnding, periodLabel } from "@shared/periods";
-import { CURRENCIES, INFRA_CATEGORIES, type AllocationMethod, type FinancialSummary, type InfrastructureCost } from "@shared/types";
-import { TrendChart } from "@/components/charts";
+import { periodLabel } from "@shared/periods";
+import { CURRENCIES, INFRA_CATEGORIES, type AllocationMethod, type InfrastructureCost } from "@shared/types";
 import { KpiCard } from "@/components/kpi-card";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
@@ -19,8 +18,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { INFRA_LABEL } from "@/lib/labels";
-import { combineAssigned } from "@/lib/combine";
-import { canViewCompanyInfrastructure, canWriteFinancials, infrastructureLineProductIds, isProductHead } from "@/lib/permissions";
+import { canViewCompanyInfrastructure, canWriteInfrastructure, infrastructureLineProductIds, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
 
@@ -40,7 +38,7 @@ export default function InfrastructurePage() {
   const { profile } = useAuth();
   const { currency, period, productId } = useFilters();
   const client = useQueryClient();
-  const writable = profile ? canWriteFinancials(profile.role) : false;
+  const writable = profile ? canWriteInfrastructure(profile) : false;
   const companyBills = profile ? canViewCompanyInfrastructure(profile.role) : false;
   const productHead = profile ? isProductHead(profile.role) : false;
   const usingParents = companyBills && productId === "all";
@@ -55,24 +53,22 @@ export default function InfrastructurePage() {
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const visibleProductIds = (products.data ?? []).map((product) => product.id);
   const lineProductIds = profile ? infrastructureLineProductIds(profile, productId, visibleProductIds) : [];
-  const records = useQuery({ queryKey: ["infra", currency, period], enabled: !!profile && usingParents, queryFn: () => listInfrastructure(currency, period) });
+  const records = useQuery({ queryKey: ["infra", currency, period], enabled: !!profile && (usingParents || productHead), queryFn: () => listInfrastructure(currency, period) });
   const lines = useQuery({
     queryKey: ["infra-lines", currency, period, productId, lineProductIds.join("|")],
     enabled: !!profile && !usingParents && (productId !== "all" || lineProductIds.length > 0 || products.isFetched),
     queryFn: () => listInfrastructureLines(currency, period, lineProductIds),
   });
-  const periods = openPeriodsEnding(period, 6);
-  const trend = useQuery({
-    queryKey: ["summaries", "infra", currency, productId, lineProductIds.join("|"), periods.join("|")],
-    enabled: !!profile && (usingParents || productId !== "all" || lineProductIds.length > 0 || products.isFetched),
-    queryFn: () => Promise.all(periods.map((item) => loadInfraSummary(currency, item, usingParents, productId, lineProductIds))),
-  });
   const summary = useQuery({ queryKey: ["summary", currency, period, "weights"], enabled: open && companyBills, queryFn: () => getSummary(currency, period, null) });
   const form = useForm({ resolver: zodResolver(schema) });
-  const source = usingParents ? records.data ?? [] : [];
-  const filtered = source.filter((record) => record.status === "posted" && record.name.toLowerCase().includes(search.toLowerCase()));
+  const source = usingParents || productHead ? records.data ?? [] : [];
+  const filtered = source.filter((record) => record.status === "posted" && record.name.toLowerCase().includes(search.toLowerCase()) && (!productHead || productId === "all" || record.productIds.includes(productId)));
   const lineRows = (lines.data ?? []).filter((record) => record.status === "posted" && record.name.toLowerCase().includes(search.toLowerCase()));
-  const total = usingParents ? filtered.length : lineRows.length;
+  const ownedIds = useMemo(() => new Set(filtered.map((record) => record.id)), [filtered]);
+  const sharedLines = productHead ? lineRows.filter((record) => !ownedIds.has(record.infrastructureId)) : lineRows;
+  const tableParents = usingParents || productHead ? filtered : [];
+  const tableLines = usingParents ? [] : productHead ? sharedLines : lineRows;
+  const total = tableParents.length + tableLines.length;
   const totalAmountMinor = usingParents
     ? (records.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0)
     : (lines.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0);
@@ -86,20 +82,36 @@ export default function InfrastructurePage() {
       Currency: record.currency,
       Vendor: record.vendor,
     }))
-    : lineRows.map((record) => ({
-      Date: record.transactionDate,
-      Name: record.name,
-      Product: productName(record.productId),
-      Category: INFRA_LABEL[record.infraCategory],
-      Amount: majorUnits(record.amountMinor),
-      Currency: record.currency,
-      Vendor: record.vendor,
-    }));
+    : [
+      ...tableParents.map((record) => ({
+        Date: record.transactionDate,
+        Name: record.name,
+        Product: record.productIds.map(productName).join(", "),
+        Category: INFRA_LABEL[record.infraCategory],
+        Amount: majorUnits(record.amountMinor),
+        Currency: record.currency,
+        Vendor: record.vendor,
+      })),
+      ...tableLines.map((record) => ({
+        Date: record.transactionDate,
+        Name: record.name,
+        Product: productName(record.productId),
+        Category: INFRA_LABEL[record.infraCategory],
+        Amount: majorUnits(record.amountMinor),
+        Currency: record.currency,
+        Vendor: record.vendor,
+      })),
+    ];
 
   function start(record?: InfrastructureCost) {
     setEditing(record ?? null);
     setMethod(record?.allocationMethod ?? "percentage");
-    setRows(record?.allocations.length ? record.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) : [emptyRow()]);
+    const defaultProduct = productId !== "all" && (!productHead || profile?.productIds.includes(productId))
+      ? productId
+      : productHead && (profile?.productIds.length ?? 0) === 1
+        ? profile?.productIds[0] ?? ""
+        : "";
+    setRows(record?.allocations.length ? record.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) : [{ productId: defaultProduct, percent: defaultProduct ? "100" : "", amount: "" }]);
     form.reset({
       name: record?.name ?? "",
       infraCategory: record?.infraCategory ?? "aws",
@@ -126,6 +138,9 @@ export default function InfrastructurePage() {
         rows,
         revenueWeights: (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) })),
       });
+      if (productHead && !ownsAssignedProducts(profile, allocations.map((slice) => slice.productId))) {
+        throw new Error("Product Heads can add infrastructure costs only for assigned products.");
+      }
       setPending(true);
       await saveInfrastructure({
         id: editing?.id ?? newId("infrastructure_costs"),
@@ -150,26 +165,21 @@ export default function InfrastructurePage() {
   }
 
   if (!profile) return null;
-  if (records.isLoading || lines.isLoading || products.isLoading) return <LoadingBlock />;
+  if (products.isLoading || ((usingParents || productHead) && records.isLoading) || (!usingParents && lines.isLoading)) return <LoadingBlock />;
   if (records.error || lines.error) return <ErrorNote message={errorMessage(records.error ?? lines.error)} />;
-  const points = periods.map((item, index) => ({
-    period: item,
-    revenueMinor: trend.data?.[index]?.revenueMinor ?? 0,
-    expenseMinor: trend.data?.[index]?.infrastructureCostMinor ?? 0,
-    netMinor: (trend.data?.[index]?.revenueMinor ?? 0) - (trend.data?.[index]?.infrastructureCostMinor ?? 0),
-  }));
+  const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
+  const pageRowsParents = tableParents.slice(page * 25, page * 25 + 25);
+  const parentPageCount = tableParents.length;
+  const lineOffset = Math.max(0, page * 25 - parentPageCount);
+  const remaining = Math.max(0, 25 - pageRowsParents.length);
+  const pageRowsLines = tableLines.slice(lineOffset, lineOffset + remaining);
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
-        <h2 className="mb-3 font-semibold">Infrastructure trend</h2>
-        <p className="mb-2 text-sm text-[#667085]">The bars show infrastructure cost. Revenue is included for context. AWS Cost Explorer can feed this module later; this version is entered manually.</p>
-        <TrendChart points={points} currency={currency} />
-      </section>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search infrastructure" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-infrastructure-${period}.csv`, exportRows)}>Export CSV</Button>
-        {writable && usingParents ? <Button onClick={() => start()}>Add infrastructure cost</Button> : null}
+        {writable ? <Button onClick={() => start()}>Add infrastructure cost</Button> : <span className="text-sm text-[#667085]">Read only</span>}
       </div>
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <KpiCard label="Total Amount" value={formatMoney(totalAmountMinor, currency)} icon={<Server className="size-4" />} tone="teal" />
@@ -178,18 +188,19 @@ export default function InfrastructurePage() {
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[720px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{(usingParents ? ["Date", "Name", "Category", "Amount", "Vendor", ""] : ["Date", "Name", "Product", "Category", "Amount", "Vendor"]).map((label) => <th key={label} className={label === "Amount" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
+              <tr>{(usingParents ? ["Date", "Name", "Category", "Amount", "Vendor", ""] : ["Date", "Name", "Product", "Category", "Amount", "Vendor", ""]).map((label) => <th key={label} className={label === "Amount" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
             </thead>
             <tbody>
-              {usingParents ? filtered.slice(page * 25, page * 25 + 25).map((record) => (
+              {pageRowsParents.map((record) => (
                 <tr key={record.id} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3">{record.transactionDate}</td>
                   <td className="px-3 py-3">{record.name}</td>
+                  {usingParents ? null : <td className="px-3 py-3">{record.productIds.map(productName).join(", ") || "Unallocated"}</td>}
                   <td className="px-3 py-3">{INFRA_LABEL[record.infraCategory]}</td>
                   <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
                   <td className="px-3 py-3 text-right">
-                    {writable ? (
+                    {writable && (!productHead || ownsAssignedProducts(profile!, record.productIds)) ? (
                       <>
                         <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record)}>Edit</button>
                         <button type="button" className="text-rose-700" onClick={() => setConfirm(record)}>Remove</button>
@@ -197,7 +208,8 @@ export default function InfrastructurePage() {
                     ) : null}
                   </td>
                 </tr>
-              )) : lineRows.slice(page * 25, page * 25 + 25).map((record) => (
+              ))}
+              {pageRowsLines.map((record) => (
                 <tr key={record.id} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3">{record.transactionDate}</td>
                   <td className="px-3 py-3">{record.name}</td>
@@ -205,6 +217,7 @@ export default function InfrastructurePage() {
                   <td className="px-3 py-3">{INFRA_LABEL[record.infraCategory]}</td>
                   <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
+                  <td className="px-3 py-3" />
                 </tr>
               ))}
             </tbody>
@@ -227,7 +240,7 @@ export default function InfrastructurePage() {
               <Field label="Description"><input className={controlClass} {...form.register("description")} /></Field>
               <Field label="Notes"><input className={controlClass} {...form.register("notes")} /></Field>
             </div>
-            <AllocationEditor products={(products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)))} amountMinor={safe(form.watch("amount"))} expenseType={rows.some((row) => row.productId) ? "shared" : "company"} method={method} onMethod={setMethod} rows={rows} onRows={setRows} revenueWeights={(summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }))} />
+            <AllocationEditor products={selectable} amountMinor={safe(form.watch("amount"))} expenseType={productHead || rows.some((row) => row.productId) ? "shared" : "company"} method={method} onMethod={setMethod} rows={rows} onRows={setRows} revenueWeights={(summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }))} />
             <DialogFooter>
               <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
               <Button disabled={pending} type="submit">{pending ? "Saving…" : "Save"}</Button>
@@ -257,11 +270,4 @@ export default function InfrastructurePage() {
 
 function safe(value: string): number | null {
   try { return parseMoneyToMinor(value); } catch { return null; }
-}
-
-async function loadInfraSummary(currency: string, period: string, companyBills: boolean, productId: string, productIds: string[]): Promise<FinancialSummary | null> {
-  if (companyBills) return getSummary(currency, period, null);
-  if (productId !== "all") return getSummary(currency, period, productId);
-  const parts = (await Promise.all(productIds.map((id) => getSummary(currency, period, id)))).filter((item): item is FinancialSummary => item != null);
-  return parts.length ? combineAssigned(parts, currency, period) : null;
 }

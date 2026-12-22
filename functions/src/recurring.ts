@@ -16,7 +16,7 @@ function linePayload(next: ExpenseRecord, slice: ExpenseRecord["allocations"][nu
     categoryId: next.categoryId,
     name: next.name,
     amountMinor: slice.amountMinor,
-    totalAmountMinor: next.amountMinor,
+    totalAmountMinor: slice.amountMinor,
     currency: next.currency,
     transactionDate: next.transactionDate,
     financialPeriod: next.financialPeriod,

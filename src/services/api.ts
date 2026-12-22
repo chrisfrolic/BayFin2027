@@ -19,7 +19,7 @@ import { httpsCallable } from "firebase/functions";
 import { auth, database, functions } from "@/lib/firebase";
 import { carriedRecordId, carriedTransactionDate, infrastructureToCarry } from "@shared/open-month";
 import { FIRST_REPORTING_PERIOD, currentPeriod, latestReportingPeriod, previousPeriod, shiftPeriod } from "@shared/periods";
-import { canAccessInfrastructureCosts, canViewInfrastructureProduct, canViewProductEmployeeShares } from "@/lib/permissions";
+import { canAccessInfrastructureCosts, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials } from "@/lib/permissions";
 import { slugify } from "@/lib/utils";
 
 export interface AccessScope {
@@ -137,7 +137,7 @@ export async function updateUserAccess(user: UserProfile): Promise<void> {
 
 async function currentProfile(): Promise<UserProfile | null> {
   const uid = auth?.currentUser?.uid;
-  if (!uid) return null;
+  if (!uid || auth?.currentUser?.emailVerified !== true) return null;
   const snap = await getDoc(doc(database(), "users", uid));
   if (!snap.exists()) return null;
   const data = snap.data() as Omit<UserProfile, "id">;
@@ -173,6 +173,14 @@ function ownsProducts(profile: UserProfile | null, productIds: string[]): boolea
   return profile.role === "product_head" && productIds.length > 0 && productIds.every((productId) => profile.productIds.includes(productId));
 }
 
+async function requireAssignedWriter(productIds: string[]): Promise<UserProfile> {
+  const profile = await currentProfile();
+  if (!profile || !canWriteAssignedFinancials(profile)) permissionDenied();
+  if (profile.role === "admin" || profile.role === "hr_finance") return profile;
+  if (!ownsProducts(profile, productIds)) permissionDenied();
+  return profile;
+}
+
 async function readMonth<T extends { id: string }>(name: string, currency: string, period: string, extra?: QueryConstraint): Promise<T[]> {
   const constraints: QueryConstraint[] = [where("currency", "==", currency), where("financialPeriod", "==", period)];
   if (extra) constraints.push(extra);
@@ -188,6 +196,7 @@ export async function listRevenue(currency: string, period: string, scope: Acces
 }
 
 export async function saveRevenue(input: Omit<RevenueRecord, "updatedAt">, actor: string): Promise<void> {
+  await requireAssignedWriter([input.productId]);
   const now = new Date().toISOString();
   await setDoc(doc(database(), "revenue", input.id), {
     productId: input.productId,
@@ -208,6 +217,7 @@ export async function saveRevenue(input: Omit<RevenueRecord, "updatedAt">, actor
 }
 
 export async function voidRevenue(record: RevenueRecord): Promise<void> {
+  await requireAssignedWriter([record.productId]);
   await updateDoc(doc(database(), "revenue", record.id), { status: "void", updatedAt: new Date().toISOString() });
   await recomputePeriod(record.currency, record.financialPeriod);
 }
@@ -222,6 +232,8 @@ function importWriteError(error: unknown, written: number): Error {
 }
 
 export async function importRevenueRecords(records: Omit<RevenueRecord, "updatedAt">[], actor: string): Promise<number> {
+  if (records.length === 0) return 0;
+  await requireAssignedWriter([...new Set(records.map((record) => record.productId))]);
   const now = new Date().toISOString();
   let written = 0;
   try {
@@ -350,7 +362,7 @@ function expenseLines(input: ExpenseWrite, payload: Omit<ExpenseRecord, "id">): 
       categoryId: input.categoryId,
       name: payload.name,
       amountMinor: slice.amountMinor,
-      totalAmountMinor: input.amountMinor,
+      totalAmountMinor: slice.amountMinor,
       currency: input.currency,
       transactionDate: input.transactionDate,
       financialPeriod: input.financialPeriod,
@@ -368,6 +380,7 @@ async function writeExpenseAudit(_expenseId: string, _action: string, _actor: st
 }
 
 export async function saveExpense(input: ExpenseWrite, actor: string): Promise<void> {
+  await requireAssignedWriter(input.allocations.map((slice) => slice.productId));
   const now = new Date().toISOString();
   const costType = normalizeCostType(input.costType);
   const applyScope = costType === "recurring" ? "future" : "month";
@@ -637,6 +650,7 @@ export async function setRecurrenceStatus(record: ExpenseRecord, status: "active
 }
 
 export async function voidExpense(record: ExpenseRecord): Promise<void> {
+  await requireAssignedWriter(record.productIds ?? []);
   const batch = writeBatch(database());
   const updatedAt = new Date().toISOString();
   batch.update(doc(database(), "expenses", record.id), { status: "void", updatedAt });
@@ -647,6 +661,8 @@ export async function voidExpense(record: ExpenseRecord): Promise<void> {
 }
 
 export async function importExpenseRecords(records: Omit<ExpenseRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds">[], actor: string): Promise<number> {
+  if (records.length === 0) return 0;
+  await requireAssignedWriter([...new Set(records.flatMap((record) => record.allocations.map((slice) => slice.productId)))]);
   const now = new Date().toISOString();
   let written = 0;
   let pendingRecords = 0;
@@ -706,7 +722,7 @@ export async function importExpenseRecords(records: Omit<ExpenseRecord, "updated
           categoryId: input.categoryId,
           name: payload.name,
           amountMinor: slice.amountMinor,
-          totalAmountMinor: input.amountMinor,
+          totalAmountMinor: slice.amountMinor,
           currency: input.currency,
           transactionDate: input.transactionDate,
           financialPeriod: input.financialPeriod,
@@ -734,8 +750,16 @@ export async function importExpenseRecords(records: Omit<ExpenseRecord, "updated
 }
 
 export async function listInfrastructure(currency: string, period: string): Promise<InfrastructureCost[]> {
-  await requireOperationsProfile();
-  return readMonth<InfrastructureCost>("infrastructure_costs", currency, period);
+  const profile = await currentProfile();
+  if (!profile) permissionDenied();
+  if (profile.role === "admin" || profile.role === "hr_finance") {
+    return readMonth<InfrastructureCost>("infrastructure_costs", currency, period);
+  }
+  if (profile.role === "product_head") {
+    const lines = await listInfrastructureLines(currency, period, profile.productIds);
+    return loadOwnedParents<InfrastructureCost>("infrastructure_costs", lines.map((line) => line.infrastructureId), profile);
+  }
+  permissionDenied();
 }
 
 export async function listInfrastructureLines(currency: string, period: string, productIds: string[]): Promise<InfrastructureLine[]> {
@@ -753,7 +777,7 @@ export async function saveInfrastructure(
   actor: string,
   recompute = true,
 ): Promise<void> {
-  await requireOperationsProfile();
+  await requireAssignedWriter(input.allocations.map((slice) => slice.productId));
   const now = new Date().toISOString();
   const lineIds = input.allocations.map((slice) => `${input.id}_${slice.productId}`);
   const payload = {
@@ -789,7 +813,7 @@ export async function saveInfrastructure(
       infraCategory: input.infraCategory,
       name: payload.name,
       amountMinor: slice.amountMinor,
-      totalAmountMinor: input.amountMinor,
+      totalAmountMinor: slice.amountMinor,
       currency: input.currency,
       transactionDate: input.transactionDate,
       financialPeriod: input.financialPeriod,
@@ -805,7 +829,7 @@ export async function saveInfrastructure(
 }
 
 export async function voidInfrastructure(record: InfrastructureCost): Promise<void> {
-  await requireOperationsProfile();
+  await requireAssignedWriter(record.productIds ?? []);
   const batch = writeBatch(database());
   batch.update(doc(database(), "infrastructure_costs", record.id), { status: "void", updatedAt: new Date().toISOString() });
   for (const lineId of record.lineIds) batch.update(doc(database(), "infrastructure_lines", lineId), { status: "void" });

@@ -82,6 +82,7 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
     });
   }
   await batch.commit();
+  await sanitizeAllocatedLineTotals(db, currency, financialPeriod);
   const lineAllocations = allocations.docs.map((item) => {
     const data = item.data() as { employeeId: string; allocations: { productId: string; amountMinor: number; percentBps?: number }[]; illustrative?: boolean };
     return { id: item.id, employeeId: data.employeeId, allocations: data.allocations ?? [], illustrative: data.illustrative === true };
@@ -149,4 +150,29 @@ async function syncEmployeeCostLines(
     if (count === 400) await flush();
   }
   await flush();
+}
+
+async function sanitizeAllocatedLineTotals(db: Firestore, currency: string, financialPeriod: string): Promise<void> {
+  const collections = ["expense_lines", "infrastructure_lines"] as const;
+  for (const name of collections) {
+    const snap = await db.collection(name).where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get();
+    let batch: WriteBatch = db.batch();
+    let count = 0;
+    const flush = async () => {
+      if (count === 0) return;
+      await batch.commit();
+      batch = db.batch();
+      count = 0;
+    };
+    for (const item of snap.docs) {
+      const amountMinor = item.get("amountMinor");
+      const updates: Record<string, unknown> = {};
+      if (typeof amountMinor === "number" && item.get("totalAmountMinor") !== amountMinor) updates.totalAmountMinor = amountMinor;
+      if (Object.keys(updates).length === 0) continue;
+      batch.update(item.ref, updates);
+      count += 1;
+      if (count === 400) await flush();
+    }
+    await flush();
+  }
 }

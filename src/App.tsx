@@ -7,7 +7,7 @@ import { LoadingBlock } from "@/components/states";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { FilterProvider } from "@/context/FilterContext";
 import { firebaseConfigured } from "@/lib/firebase";
-import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules } from "@/lib/permissions";
+import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canManageAccess } from "@/lib/permissions";
 import LoginPage from "@/pages/LoginPage";
 
 const OverviewPage = lazy(() => import("@/pages/OverviewPage"));
@@ -19,6 +19,7 @@ const EmployeesPage = lazy(() => import("@/pages/EmployeesPage"));
 const InfrastructurePage = lazy(() => import("@/pages/InfrastructurePage"));
 const ReportsPage = lazy(() => import("@/pages/ReportsPage"));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
+const SecurityPage = lazy(() => import("@/pages/SecurityPage"));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: 1 } },
@@ -28,7 +29,14 @@ function RequireAuth() {
   const { user, profile, loading } = useAuth();
   if (loading) return <div className="grid min-h-screen place-items-center"><LoadingBlock label="Signing in…" /></div>;
   if (!user || !profile) return <Navigate to="/login" replace />;
+  if (!user.emailVerified) return <Navigate to="/login" replace />;
   return <AppShell />;
+}
+
+function RequireAdminModule({ children }: { children: ReactNode }) {
+  const { profile } = useAuth();
+  if (!profile || !canManageAccess(profile.role)) return <Navigate to="/" replace />;
+  return children;
 }
 
 function RequireOperationsModule({ children }: { children: ReactNode }) {
@@ -71,7 +79,8 @@ export default function App() {
                     <Route path="employees" element={<RequireEmployeeCosts><EmployeesPage /></RequireEmployeeCosts>} />
                     <Route path="infrastructure" element={<RequireInfrastructureCosts><InfrastructurePage /></RequireInfrastructureCosts>} />
                     <Route path="reports" element={<ReportsPage />} />
-                    <Route path="settings" element={<SettingsPage />} />
+                    <Route path="settings" element={<RequireAdminModule><SettingsPage /></RequireAdminModule>} />
+                    <Route path="security" element={<SecurityPage />} />
                   </Route>
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

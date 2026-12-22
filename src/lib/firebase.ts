@@ -15,6 +15,11 @@ const firebaseConfig = {
 
 export const firebaseConfigured = Object.values(firebaseConfig).every((value) => typeof value === "string" && value.length > 0);
 export const usingEmulators = import.meta.env.VITE_USE_EMULATORS === "true";
+export const localDevelopment = import.meta.env.DEV;
+
+if (localDevelopment && firebaseConfigured && !usingEmulators) {
+  throw new Error("Local development must use Firebase emulators. Set VITE_USE_EMULATORS=true.");
+}
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
@@ -25,13 +30,15 @@ if (firebaseConfigured) {
   app = initializeApp(firebaseConfig);
   const appCheckKey = import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY;
   if (typeof appCheckKey === "string" && appCheckKey.length > 0) {
-    if (typeof location !== "undefined" && (location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    if (localDevelopment) {
       (globalThis as typeof globalThis & { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
     }
     initializeAppCheck(app, {
       provider: new ReCaptchaV3Provider(appCheckKey),
       isTokenAutoRefreshEnabled: true,
     });
+  } else if (!localDevelopment && !usingEmulators) {
+    throw new Error("Production BayIQ requires VITE_FIREBASE_APPCHECK_SITE_KEY.");
   }
   auth = getAuth(app);
   db = getFirestore(app);

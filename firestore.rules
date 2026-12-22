@@ -10,7 +10,7 @@ rules_version = '2';
 // expense_audit/{id}: expenseId, action, actor, at, scope, financialPeriod, productIds
 // employees/{id}: employeeCode, name, designation, team, employmentStatus, joiningDate, monthlyCostMinor, currency, illustrative, createdAt, updatedAt, createdBy
 // employee_allocations/{id}: employeeId, financialPeriod, currency, monthlyCostMinor, allocations, allocationTotalMinor, illustrative, createdAt, updatedAt, createdBy
-// employee_cost_lines/{id}: allocationId, employeeId, productId, employeeCode, name, designation, team, employmentStatus, financialPeriod, currency, amountMinor (this product's share only), percentBps (this product's share only), illustrative, status
+// employee_cost_lines/{id}: allocationId, employeeId, productId, employeeCode, name, designation, team, employmentStatus, financialPeriod, currency, amountMinor (this product's share only), illustrative, status
 // common_employee_costs/{id}: teamId, financialPeriod, currency, name, headcount, unitCostMinor, monthlyCostMinor, allocations, allocationTotalMinor, productIds, illustrative, createdAt, updatedAt, createdBy
 // infrastructure_costs/{id}: name, infraCategory, amountMinor, currency, transactionDate, financialPeriod, vendor, description, allocationMethod, allocations, allocationTotalMinor, productIds, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status
 // infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor (this product's allocated share), totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
@@ -22,11 +22,14 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null;
     }
+    function emailVerified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
     function profilePath() {
       return /databases/$(database)/documents/users/$(request.auth.uid);
     }
     function hasProfile() {
-      return signedIn() && exists(profilePath());
+      return emailVerified() && exists(profilePath());
     }
     function userData() {
       return get(profilePath()).data;
@@ -44,7 +47,7 @@ service cloud.firestore {
       return isAdmin() || isFinance();
     }
     function isProductHead() {
-      return hasProfile() && (userData().role == "product_head" || userData().role == "product_manager");
+      return activeProfile() && (userData().role == "product_head" || userData().role == "product_manager");
     }
     function writerActive() {
       return hasProfile() && userData().get("disabled", false) != true;
@@ -52,17 +55,21 @@ service cloud.firestore {
     function settingsPath() {
       return /databases/$(database)/documents/settings/app;
     }
-    function periodUnlocked(period) {
-      return isAdmin()
-        || !exists(settingsPath())
-        || get(settingsPath()).data.get("closedThroughPeriod", "") == ""
-        || (period is string && period > get(settingsPath()).data.closedThroughPeriod);
+    function closedThroughPeriod() {
+      return exists(settingsPath()) ? get(settingsPath()).data.get("closedThroughPeriod", "") : "";
+    }
+    function periodOpen(period, closed) {
+      return period is string && (closed == "" || period > closed);
     }
     function writePeriodOpen() {
-      return periodUnlocked(request.resource.data.financialPeriod);
+      let closed = closedThroughPeriod();
+      return isAdmin() || periodOpen(request.resource.data.financialPeriod, closed);
     }
-    function existingPeriodOpen() {
-      return periodUnlocked(resource.data.financialPeriod);
+    function updatePeriodsOpen() {
+      let closed = closedThroughPeriod();
+      return isAdmin()
+        || (periodOpen(request.resource.data.financialPeriod, closed)
+          && periodOpen(resource.data.financialPeriod, closed));
     }
     function assignedProducts() {
       return userData().productIds;
@@ -79,7 +86,7 @@ service cloud.firestore {
     }
     function sliceOwned(allocations, index) {
       return allocations.size() <= index
-        || (allocations[index].productId is string && allocations[index].productId in assignedProducts());
+        || allocations[index].productId in assignedProducts();
     }
     function allocationsOwned(allocations) {
       return isProductHead()
@@ -97,6 +104,45 @@ service cloud.firestore {
         && sliceOwned(allocations, 8)
         && sliceOwned(allocations, 9);
     }
+    function sliceAmount(allocations, index) {
+      return allocations.size() <= index
+        ? 0
+        : (allocations[index].amountMinor is int ? allocations[index].amountMinor : 0);
+    }
+    function allocationsSumEquals(allocations, total) {
+      return allocations is list
+        && allocations.size() <= 10
+        && (allocations.size() > 0 || total == 0)
+        && sliceAmount(allocations, 0)
+          + sliceAmount(allocations, 1)
+          + sliceAmount(allocations, 2)
+          + sliceAmount(allocations, 3)
+          + sliceAmount(allocations, 4)
+          + sliceAmount(allocations, 5)
+          + sliceAmount(allocations, 6)
+          + sliceAmount(allocations, 7)
+          + sliceAmount(allocations, 8)
+          + sliceAmount(allocations, 9) == total;
+    }
+    function sliceListed(allocations, productIds, index) {
+      return allocations.size() <= index
+        || allocations[index].productId in productIds;
+    }
+    function allocationsListed(allocations, productIds) {
+      return allocations is list
+        && allocations.size() > 0
+        && allocations.size() <= 10
+        && sliceListed(allocations, productIds, 0)
+        && sliceListed(allocations, productIds, 1)
+        && sliceListed(allocations, productIds, 2)
+        && sliceListed(allocations, productIds, 3)
+        && sliceListed(allocations, productIds, 4)
+        && sliceListed(allocations, productIds, 5)
+        && sliceListed(allocations, productIds, 6)
+        && sliceListed(allocations, productIds, 7)
+        && sliceListed(allocations, productIds, 8)
+        && sliceListed(allocations, productIds, 9);
+    }
     function companyAccess() {
       return writerActive() && (isAdminOrFinance() || userData().companyAccess == true);
     }
@@ -107,10 +153,13 @@ service cloud.firestore {
       return isAdminOrFinance() || ownsProduct(request.resource.data.productId);
     }
     function canWriteOwnedExpense() {
-      return isAdminOrFinance()
-        || (allocationsOwned(request.resource.data.allocations)
-          && request.resource.data.expenseType in ["direct", "shared"]
-          && ownsAllProducts(request.resource.data.productIds));
+      return request.resource.data.expenseType in ["direct", "shared"]
+        && ownsAllProducts(request.resource.data.productIds)
+        && allocationsListed(request.resource.data.allocations, request.resource.data.productIds);
+    }
+    function canWriteOwnedInfrastructure() {
+      return ownsAllProducts(request.resource.data.productIds)
+        && allocationsListed(request.resource.data.allocations, request.resource.data.productIds);
     }
     function canReadOwnedRecord(productIds, allocations) {
       return companyAccess() || (writerActive() && ownsAllProducts(productIds) && allocationsOwned(allocations));
@@ -188,9 +237,6 @@ service cloud.firestore {
     function expensePath(expenseId) {
       return /databases/$(database)/documents/expenses/$(expenseId);
     }
-    function parentExpenseAfter() {
-      return getAfter(expensePath(request.resource.data.expenseId)).data;
-    }
     function parentExpenseBefore() {
       return get(expensePath(resource.data.expenseId)).data;
     }
@@ -228,29 +274,69 @@ service cloud.firestore {
           || sliceMatches(parent.allocations, 9)
         );
     }
-    function lineTiedToParentAfter() {
+    function expenseLineMatchesParent(parent) {
       return request.resource.data.expenseId is string
-        && existsAfter(expensePath(request.resource.data.expenseId))
-        && request.resource.data.productId in parentExpenseAfter().productIds
-        && request.resource.data.totalAmountMinor == parentExpenseAfter().amountMinor
-        && request.resource.data.currency == parentExpenseAfter().currency
-        && request.resource.data.financialPeriod == parentExpenseAfter().financialPeriod
-        && lineAmountFits(parentExpenseAfter());
+        && request.resource.data.productId in parent.productIds
+        && request.resource.data.totalAmountMinor == request.resource.data.amountMinor
+        && request.resource.data.currency == parent.currency
+        && request.resource.data.financialPeriod == parent.financialPeriod
+        && lineAmountFits(parent);
     }
-    function canWriteExpenseLine() {
-      return lineTiedToParentAfter()
-        && writePeriodOpen()
+    function canWriteExpenseLineAsFinance() {
+      let parent = getAfter(expensePath(request.resource.data.expenseId)).data;
+      return isAdminOrFinance() && expenseLineMatchesParent(parent);
+    }
+    function canWriteExpenseLineAsHead() {
+      let parent = getAfter(expensePath(request.resource.data.expenseId)).data;
+      return ownsProduct(request.resource.data.productId)
+        && expenseLineMatchesParent(parent)
+        && lineMatchesAllocation(parent)
+        && ownsAllProducts(parent.productIds);
+    }
+    function canUpdateExpenseLineAsHead() {
+      let parent = getAfter(expensePath(request.resource.data.expenseId)).data;
+      return ownsProduct(request.resource.data.productId)
+        && expenseLineMatchesParent(parent)
+        && lineMatchesAllocation(parent)
+        && (ownsAllProducts(parent.productIds) || ownsAllProducts(parentExpenseBefore().productIds));
+    }
+    function infraPath(infrastructureId) {
+      return /databases/$(database)/documents/infrastructure_costs/$(infrastructureId);
+    }
+    function infraLineMatchesAllocation(parent) {
+      return parent.allocations is list
+        && parent.allocations.size() > 0
+        && parent.allocations.size() <= 10
         && (
-          isAdminOrFinance()
-          || (
-            lineMatchesAllocation(parentExpenseAfter())
-            && ownsProduct(request.resource.data.productId)
-            && (
-              ownsAllProducts(parentExpenseAfter().productIds)
-              || (resource != null && ownsAllProducts(parentExpenseBefore().productIds))
-            )
-          )
+          sliceMatches(parent.allocations, 0)
+          || sliceMatches(parent.allocations, 1)
+          || sliceMatches(parent.allocations, 2)
+          || sliceMatches(parent.allocations, 3)
+          || sliceMatches(parent.allocations, 4)
+          || sliceMatches(parent.allocations, 5)
+          || sliceMatches(parent.allocations, 6)
+          || sliceMatches(parent.allocations, 7)
+          || sliceMatches(parent.allocations, 8)
+          || sliceMatches(parent.allocations, 9)
         );
+    }
+    function infraLineMatchesParent(parent) {
+      return request.resource.data.infrastructureId is string
+        && request.resource.data.productId in parent.productIds
+        && request.resource.data.totalAmountMinor == request.resource.data.amountMinor
+        && request.resource.data.currency == parent.currency
+        && request.resource.data.financialPeriod == parent.financialPeriod;
+    }
+    function canWriteInfrastructureLine() {
+      let parent = getAfter(infraPath(request.resource.data.infrastructureId)).data;
+      return infraLineMatchesParent(parent)
+        && infraLineMatchesAllocation(parent)
+        && ownsProduct(request.resource.data.productId)
+        && ownsAllProducts(parent.productIds);
+    }
+    function canWriteInfrastructureLineAsFinance() {
+      let parent = getAfter(infraPath(request.resource.data.infrastructureId)).data;
+      return isAdminOrFinance() && infraLineMatchesParent(parent);
     }
     function validProduct() {
       return text("name", 2, 80)
@@ -270,19 +356,21 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(["name", "code", "description", "status", "logoUrl", "manager", "launchDate", "website", "archived", "illustrative", "createdAt", "updatedAt", "createdBy"]);
     }
     function validRevenue() {
-      return text("productId", 1, 128)
-        && text("categoryId", 1, 80)
-        && money("amountMinor")
-        && currencyOk()
-        && dateOk("transactionDate")
-        && periodOk()
-        && text("description", 0, 500)
-        && text("referenceNumber", 0, 60)
-        && flagOk()
-        && actorOk()
-        && stampOk()
-        && statusOk()
-        && request.resource.data.keys().hasOnly(["productId", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "description", "referenceNumber", "illustrative", "createdBy", "createdAt", "updatedAt", "status"]);
+      let data = request.resource.data;
+      return data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() <= 80
+        && data.amountMinor is int && data.amountMinor != 0 && data.amountMinor >= -1000000000000 && data.amountMinor <= 1000000000000
+        && data.currency is string && data.currency.matches("^[A-Z]{3}$")
+        && data.transactionDate is string && data.transactionDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
+        && data.description is string && data.description.size() <= 500
+        && data.referenceNumber is string && data.referenceNumber.size() <= 60
+        && data.illustrative is bool
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() < 129
+        && data.createdAt is string && data.createdAt.size() >= 20 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() >= 20 && data.updatedAt.size() <= 40
+        && data.status in ["posted", "void"]
+        && data.keys().hasOnly(["productId", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "description", "referenceNumber", "illustrative", "createdBy", "createdAt", "updatedAt", "status"]);
     }
     function validExpense() {
       let data = request.resource.data;
@@ -298,8 +386,11 @@ service cloud.firestore {
         && data.description is string && data.description.size() <= 500
         && data.expenseType in ["direct", "shared", "company"]
         && data.allocationMethod in ["direct", "percentage", "equal", "revenue", "manual"]
-        && data.allocations is list && data.allocations.size() <= 80
+        && data.allocations is list && data.allocations.size() <= 10
         && data.allocationTotalMinor is int
+        && (data.expenseType == "company" || data.allocationTotalMinor == data.amountMinor)
+        && (data.expenseType == "company" || allocationsSumEquals(data.allocations, data.allocationTotalMinor))
+        && (data.expenseType != "direct" || (data.allocations.size() == 1 && data.allocations[0].amountMinor == data.amountMinor))
         && (
           (data.amountMinor > 0 && data.allocationTotalMinor >= 0 && data.allocationTotalMinor <= data.amountMinor)
           || (data.amountMinor < 0 && data.allocationTotalMinor <= 0 && data.allocationTotalMinor >= data.amountMinor)
@@ -313,22 +404,43 @@ service cloud.firestore {
         && (!data.keys().hasAny(["costType"]) || data.costType in ["one_time", "recurring"])
         && data.keys().hasOnly(["name", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "productId", "productIds", "description", "expenseType", "allocationMethod", "allocations", "allocationTotalMinor", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status", "costType", "recurrenceStartMonth", "recurrenceEndDate", "recurrenceStatus", "recurrenceResumeMonth", "recurringSourceId", "monthOverride", "series"]);
     }
+    function validOwnedExpense() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(["name", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "productId", "productIds", "description", "expenseType", "allocationMethod", "allocations", "allocationTotalMinor", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status", "costType", "recurrenceStartMonth", "recurrenceEndDate", "recurrenceStatus", "recurrenceResumeMonth", "recurringSourceId", "monthOverride", "series"])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() <= 80
+        && data.amountMinor is int && data.amountMinor != 0 && data.amountMinor >= -1000000000000 && data.amountMinor <= 1000000000000
+        && data.currency is string && data.currency.matches("^[A-Z]{3}$")
+        && data.transactionDate is string && data.transactionDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
+        && data.vendor is string && data.vendor.size() <= 120
+        && data.productIds is list && data.productIds.size() > 0 && data.productIds.size() <= 10
+        && data.allocations is list && data.allocations.size() > 0 && data.allocations.size() <= 10
+        && data.allocationTotalMinor == data.amountMinor
+        && allocationsSumEquals(data.allocations, data.allocationTotalMinor)
+        && (data.expenseType != "direct" || (data.allocations.size() == 1 && data.allocations[0].amountMinor == data.amountMinor))
+        && data.expenseType in ["direct", "shared"]
+        && data.status in ["posted", "void"]
+        && data.createdBy is string && data.updatedAt is string
+        && data.illustrative is bool;
+    }
     function validExpenseLine() {
-      return text("expenseId", 1, 128)
-        && text("productId", 1, 128)
-        && text("categoryId", 1, 80)
-        && text("name", 1, 120)
-        && request.resource.data.amountMinor is int
-        && request.resource.data.totalAmountMinor is int
-        && currencyOk()
-        && dateOk("transactionDate")
-        && periodOk()
-        && text("vendor", 0, 120)
-        && text("description", 0, 500)
-        && flagOk()
-        && statusOk()
-        && (!request.resource.data.keys().hasAny(["costType"]) || request.resource.data.costType in ["one_time", "recurring"])
-        && request.resource.data.keys().hasOnly(["expenseId", "productId", "categoryId", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status", "costType"]);
+      let data = request.resource.data;
+      return data.expenseId is string && data.expenseId.size() > 0 && data.expenseId.size() <= 128
+        && data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() <= 80
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.amountMinor is int
+        && data.totalAmountMinor is int
+        && data.currency is string && data.currency.matches("^[A-Z]{3}$")
+        && data.transactionDate is string && data.transactionDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
+        && data.vendor is string && data.vendor.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && data.illustrative is bool
+        && data.status in ["posted", "void"]
+        && (!data.keys().hasAny(["costType"]) || data.costType in ["one_time", "recurring"])
+        && data.keys().hasOnly(["expenseId", "productId", "categoryId", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status", "costType"]);
     }
     function validExpenseAudit() {
       return text("expenseId", 1, 160)
@@ -369,7 +481,7 @@ service cloud.firestore {
         && nonNegativeMoney("unitCostMinor")
         && nonNegativeMoney("monthlyCostMinor")
         && request.resource.data.unitCostMinor == request.resource.data.monthlyCostMinor
-        && listOk("allocations")
+        && allocationsSumEquals(request.resource.data.allocations, request.resource.data.allocationTotalMinor)
         && request.resource.data.allocationTotalMinor == request.resource.data.monthlyCostMinor
         && flagOk()
         && stampOk()
@@ -382,7 +494,7 @@ service cloud.firestore {
         && periodOk()
         && currencyOk()
         && nonNegativeMoney("monthlyCostMinor")
-        && listOk("allocations")
+        && allocationsSumEquals(request.resource.data.allocations, request.resource.data.allocationTotalMinor)
         && request.resource.data.allocationTotalMinor == request.resource.data.monthlyCostMinor
         && flagOk()
         && stampOk()
@@ -402,13 +514,10 @@ service cloud.firestore {
         && periodOk()
         && currencyOk()
         && nonNegativeMoney("amountMinor")
-        && request.resource.data.percentBps is int
-        && request.resource.data.percentBps >= 0
-        && request.resource.data.percentBps <= 10000
         && flagOk()
         && statusOk()
         && (request.resource.data.team != "Common" || request.resource.data.designation == "")
-        && request.resource.data.keys().hasOnly(["allocationId", "employeeId", "productId", "employeeCode", "name", "designation", "team", "employmentStatus", "financialPeriod", "currency", "amountMinor", "percentBps", "illustrative", "status"]);
+        && request.resource.data.keys().hasOnly(["allocationId", "employeeId", "productId", "employeeCode", "name", "designation", "team", "employmentStatus", "financialPeriod", "currency", "amountMinor", "illustrative", "status"]);
     }
     function validInfrastructure() {
       return text("name", 2, 120)
@@ -420,7 +529,8 @@ service cloud.firestore {
         && text("vendor", 0, 120)
         && text("description", 0, 500)
         && request.resource.data.allocationMethod in ["direct", "percentage", "equal", "revenue", "manual"]
-        && listOk("allocations")
+        && request.resource.data.allocationTotalMinor == request.resource.data.amountMinor
+        && allocationsSumEquals(request.resource.data.allocations, request.resource.data.allocationTotalMinor)
         && allocationFits()
         && listOk("productIds")
         && listOk("lineIds")
@@ -430,6 +540,23 @@ service cloud.firestore {
         && stampOk()
         && statusOk()
         && request.resource.data.keys().hasOnly(["name", "infraCategory", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "allocationMethod", "allocations", "allocationTotalMinor", "productIds", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status"]);
+    }
+    function validOwnedInfrastructure() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(["name", "infraCategory", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "allocationMethod", "allocations", "allocationTotalMinor", "productIds", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status"])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.infraCategory in ["aws", "firebase", "hosting", "monitoring", "email", "other"]
+        && data.amountMinor is int && data.amountMinor != 0 && data.amountMinor >= -1000000000000 && data.amountMinor <= 1000000000000
+        && data.currency is string && data.currency.matches("^[A-Z]{3}$")
+        && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
+        && data.transactionDate is string && data.transactionDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.productIds is list && data.productIds.size() > 0 && data.productIds.size() <= 10
+        && data.allocations is list && data.allocations.size() > 0 && data.allocations.size() <= 10
+        && data.allocationTotalMinor == data.amountMinor
+        && allocationsSumEquals(data.allocations, data.allocationTotalMinor)
+        && data.status in ["posted", "void"]
+        && data.createdBy is string && data.updatedAt is string
+        && data.illustrative is bool;
     }
     function validInfrastructureLine() {
       return text("infrastructureId", 1, 128)
@@ -510,25 +637,37 @@ service cloud.firestore {
     match /revenue/{id} {
       allow read: if canReadProduct(resource.data.productId);
       allow create: if writerActive() && canWriteRevenue() && validRevenue() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
-      allow update: if writerActive() && canWriteRevenue() && validRevenue() && unchangedIdentity() && writePeriodOpen() && existingPeriodOpen()
-        && (isAdminOrFinance() || ownsProduct(resource.data.productId));
+      allow update: if isAdminOrFinance() && validRevenue() && unchangedIdentity() && updatePeriodsOpen();
+      allow update: if writerActive() && ownsProduct(resource.data.productId) && ownsProduct(request.resource.data.productId) && validRevenue() && unchangedIdentity() && updatePeriodsOpen();
       allow delete: if writerActive() && isAdmin();
     }
 
     match /expenses/{id} {
       allow read: if canReadOwnedRecord(resource.data.productIds, resource.data.allocations);
-      allow create: if writerActive() && canWriteOwnedExpense() && validExpense() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
-      allow update: if writerActive() && canWriteOwnedExpense() && validExpense() && unchangedIdentity() && writePeriodOpen() && existingPeriodOpen()
-        && (isAdminOrFinance() || (ownsAllProducts(resource.data.productIds) && allocationsOwned(resource.data.allocations)));
+      allow create: if isAdminOrFinance() && writerActive() && validExpense() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
+      allow create: if writerActive() && canWriteOwnedExpense() && validOwnedExpense() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && writerActive() && validExpense() && unchangedIdentity() && updatePeriodsOpen();
+      allow update: if isProductHead()
+        && request.resource.data.expenseType in ["direct", "shared"]
+        && request.resource.data.productIds is list
+        && resource.data.productIds is list
+        && assignedProducts().hasAll(request.resource.data.productIds)
+        && assignedProducts().hasAll(resource.data.productIds)
+        && allocationsListed(request.resource.data.allocations, request.resource.data.productIds)
+        && validOwnedExpense()
+        && unchangedIdentity()
+        && updatePeriodsOpen();
       allow delete: if writerActive() && isAdmin();
     }
 
     match /expense_lines/{id} {
       allow read: if canReadProduct(resource.data.productId);
-      allow create: if writerActive() && canWriteExpenseLine() && validExpenseLine();
-      allow update: if writerActive() && canWriteExpenseLine()
-        && validExpenseLine()
-        && existingPeriodOpen()
+      allow create: if writerActive() && canWriteExpenseLineAsFinance() && validExpenseLine() && writePeriodOpen();
+      allow create: if writerActive() && canWriteExpenseLineAsHead() && validExpenseLine() && writePeriodOpen();
+      allow update: if writerActive() && canWriteExpenseLineAsFinance() && validExpenseLine() && updatePeriodsOpen()
+        && request.resource.data.expenseId == resource.data.expenseId
+        && request.resource.data.productId == resource.data.productId;
+      allow update: if writerActive() && canUpdateExpenseLineAsHead() && validExpenseLine() && updatePeriodsOpen()
         && request.resource.data.expenseId == resource.data.expenseId
         && request.resource.data.productId == resource.data.productId;
       allow delete: if writerActive() && isAdmin();
@@ -541,15 +680,34 @@ service cloud.firestore {
 
     match /infrastructure_costs/{id} {
       allow read: if writerActive() && isAdminOrFinance();
-      allow create: if writerActive() && isAdminOrFinance() && validInfrastructure() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
-      allow update: if writerActive() && isAdminOrFinance() && validInfrastructure() && unchangedIdentity() && writePeriodOpen() && existingPeriodOpen();
+      allow read: if writerActive() && ownsAllProducts(resource.data.productIds) && allocationsListed(resource.data.allocations, resource.data.productIds);
+      allow create: if isAdminOrFinance() && writerActive() && validInfrastructure() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
+      allow create: if writerActive() && canWriteOwnedInfrastructure() && validOwnedInfrastructure() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && writerActive() && validInfrastructure() && unchangedIdentity() && updatePeriodsOpen();
+      allow update: if isProductHead()
+        && request.resource.data.productIds is list
+        && resource.data.productIds is list
+        && assignedProducts().hasAll(request.resource.data.productIds)
+        && assignedProducts().hasAll(resource.data.productIds)
+        && allocationsListed(request.resource.data.allocations, request.resource.data.productIds)
+        && validOwnedInfrastructure()
+        && unchangedIdentity()
+        && updatePeriodsOpen();
       allow delete: if writerActive() && isAdmin();
     }
 
     match /infrastructure_lines/{id} {
       allow read: if canReadProduct(resource.data.productId);
-      allow create: if writerActive() && isAdminOrFinance() && validInfrastructureLine() && writePeriodOpen();
-      allow update: if writerActive() && isAdminOrFinance() && validInfrastructureLine() && writePeriodOpen() && existingPeriodOpen();
+      allow create: if canWriteInfrastructureLineAsFinance() && validInfrastructureLine() && writePeriodOpen();
+      allow create: if writerActive() && canWriteInfrastructureLine() && validInfrastructureLine() && writePeriodOpen();
+      allow update: if canWriteInfrastructureLineAsFinance() && validInfrastructureLine() && updatePeriodsOpen()
+        && request.resource.data.infrastructureId == resource.data.infrastructureId
+        && request.resource.data.productId == resource.data.productId;
+      allow update: if writerActive() && canWriteInfrastructureLine()
+        && validInfrastructureLine()
+        && updatePeriodsOpen()
+        && request.resource.data.infrastructureId == resource.data.infrastructureId
+        && request.resource.data.productId == resource.data.productId;
       allow delete: if writerActive() && isAdmin();
     }
 
@@ -563,24 +721,24 @@ service cloud.firestore {
     match /employee_allocations/{id} {
       allow read: if writerActive() && isAdminOrFinance();
       allow create: if writerActive() && isAdminOrFinance() && validAllocation() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
-      allow update: if writerActive() && isAdminOrFinance() && validAllocation() && unchangedIdentity() && writePeriodOpen() && existingPeriodOpen();
+      allow update: if writerActive() && isAdminOrFinance() && validAllocation() && unchangedIdentity() && updatePeriodsOpen();
       allow delete: if writerActive() && isAdmin();
     }
 
     match /common_employee_costs/{id} {
       allow read: if writerActive() && isAdminOrFinance();
       allow create: if writerActive() && isAdminOrFinance() && validCommonEmployeeCost() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
-      allow update: if writerActive() && isAdminOrFinance() && validCommonEmployeeCost() && unchangedIdentity() && writePeriodOpen() && existingPeriodOpen();
+      allow update: if writerActive() && isAdminOrFinance() && validCommonEmployeeCost() && unchangedIdentity() && updatePeriodsOpen();
       allow delete: if writerActive() && isAdmin();
     }
 
     match /employee_cost_lines/{id} {
-      allow read: if canReadProduct(resource.data.productId);
+      allow read: if isAdminOrFinance()
+        || (isProductHead() && resource.data.productId is string && resource.data.productId in userData().productIds);
       allow create: if writerActive() && isAdminOrFinance() && validEmployeeCostLine() && writePeriodOpen();
       allow update: if writerActive() && isAdminOrFinance()
         && validEmployeeCostLine()
-        && writePeriodOpen()
-        && existingPeriodOpen()
+        && updatePeriodsOpen()
         && request.resource.data.allocationId == resource.data.allocationId
         && request.resource.data.employeeId == resource.data.employeeId
         && request.resource.data.productId == resource.data.productId;

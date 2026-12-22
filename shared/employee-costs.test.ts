@@ -36,7 +36,7 @@ describe("employee cost shares", () => {
     expect(lines.map((line) => line.amountMinor).sort((a, b) => a - b)).toEqual([250_000, 250_000]);
     const engage = lines.find((line) => line.productId === "bayengage");
     expect(engage?.amountMinor).toBe(250_000);
-    expect(engage?.percentBps).toBe(5_000);
+    expect(engage?.percentBps).toBeUndefined();
     expect(engage?.id).toBe("emp-01_2026-12_bayengage");
 
     for (const line of lines) {
@@ -53,13 +53,12 @@ describe("employee cost shares", () => {
         "financialPeriod",
         "illustrative",
         "name",
-        "percentBps",
         "productId",
         "status",
         "team",
       ]);
       expect(JSON.stringify(body)).not.toContain("monthlyCostMinor");
-      expect(body.percentBps).toBe(5_000);
+      expect(JSON.stringify(body)).not.toContain("percentBps");
       expect(JSON.stringify(body)).not.toContain("allocationTotalMinor");
       expect(body.amountMinor).not.toBe(500_000);
     }

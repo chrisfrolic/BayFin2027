@@ -230,7 +230,6 @@ describe("BayIQ security audit rules", () => {
         financialPeriod: "2026-12",
         currency: "USD",
         amountMinor: 500_000,
-        percentBps: 10_000,
         illustrative: false,
         status: "posted",
       });
@@ -240,17 +239,20 @@ describe("BayIQ security audit rules", () => {
       await setDoc(doc(db, "infrastructure_costs", "infra-01"), {
         name: "AWS",
         infraCategory: "aws",
-        amountMinor: 10_000,
+        amountMinor: 14_000,
         currency: "USD",
         transactionDate: "2026-12-01",
         financialPeriod: "2026-12",
         vendor: "Amazon",
         description: "",
         allocationMethod: "equal",
-        allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 10_000 }],
-        allocationTotalMinor: 10_000,
-        productIds: ["bayengage"],
-        lineIds: ["infra-01_bayengage"],
+        allocations: [
+          { productId: "bayengage", percentBps: 5_000, amountMinor: 7_000 },
+          { productId: "bayreviews", percentBps: 5_000, amountMinor: 7_000 },
+        ],
+        allocationTotalMinor: 14_000,
+        productIds: ["bayengage", "bayreviews"],
+        lineIds: ["infra-01_bayengage", "infra-01_bayreviews"],
         notes: "",
         illustrative: false,
         createdBy: "admin",
@@ -263,8 +265,8 @@ describe("BayIQ security audit rules", () => {
         productId: "bayengage",
         infraCategory: "aws",
         name: "AWS",
-        amountMinor: 10_000,
-        totalAmountMinor: 10_000,
+        amountMinor: 7_000,
+        totalAmountMinor: 7_000,
         currency: "USD",
         transactionDate: "2026-12-01",
         financialPeriod: "2026-12",
@@ -278,8 +280,8 @@ describe("BayIQ security audit rules", () => {
         productId: "bayreviews",
         infraCategory: "aws",
         name: "AWS",
-        amountMinor: 4_000,
-        totalAmountMinor: 10_000,
+        amountMinor: 7_000,
+        totalAmountMinor: 7_000,
         currency: "USD",
         transactionDate: "2026-12-01",
         financialPeriod: "2026-12",
@@ -299,7 +301,7 @@ describe("BayIQ security audit rules", () => {
   });
 
   function db(uid: string) {
-    return env.authenticatedContext(uid, { email: `${uid}@targetbay.dev` }).firestore();
+    return env.authenticatedContext(uid, { email: `${uid}@targetbay.dev`, email_verified: true }).firestore();
   }
 
   it("denies unauthenticated reads and writes", async () => {
@@ -363,7 +365,7 @@ describe("BayIQ security audit rules", () => {
     await assertFails(updateDoc(doc(db("head"), "users", "head"), { productIds: ["bayengage", "bayreviews"] }));
     await assertFails(updateDoc(doc(db("head"), "users", "head"), { companyAccess: true }));
     await assertFails(updateDoc(doc(db("viewer"), "users", "viewer"), { role: "hr_finance" }));
-    await assertFails(setDoc(doc(env.authenticatedContext("newbie", { email: "newbie@targetbay.com" }).firestore(), "users", "newbie"), profile("viewer", [], false, "newbie@targetbay.com")));
+    await assertFails(setDoc(doc(env.authenticatedContext("newbie", { email: "newbie@targetbay.com", email_verified: true }).firestore(), "users", "newbie"), profile("viewer", [], false, "newbie@targetbay.com")));
     await assertFails(setDoc(doc(db("viewer"), "users", "other"), profile("admin", [], true)));
     await assertFails(getDocs(collection(db("head"), "users")));
     await assertFails(updateDoc(doc(db("finance"), "users", "viewer"), { role: "admin" }));
@@ -402,10 +404,15 @@ describe("BayIQ security audit rules", () => {
       amountMinor: 40_000,
       totalAmountMinor: 40_000,
     }));
-    await assertSucceeds(setDoc(doc(db("head"), "expense_lines", "exp-shared_bayengage"), {
+    await assertFails(setDoc(doc(db("head"), "expense_lines", "exp-shared_bayengage"), {
       ...expenseLine("exp-shared", "bayengage"),
       amountMinor: 20_000,
       totalAmountMinor: 40_000,
+    }));
+    await assertSucceeds(setDoc(doc(db("head"), "expense_lines", "exp-shared_bayengage"), {
+      ...expenseLine("exp-shared", "bayengage"),
+      amountMinor: 20_000,
+      totalAmountMinor: 20_000,
     }));
     await assertFails(setDoc(doc(db("head"), "expense_lines", "void-forged"), {
       ...expenseLine("missing-expense", "bayengage"),
@@ -441,7 +448,6 @@ describe("BayIQ security audit rules", () => {
       financialPeriod: "2026-12",
       currency: "USD",
       amountMinor: 1,
-      percentBps: 1,
       illustrative: false,
       status: "posted",
     }));
@@ -465,11 +471,84 @@ describe("BayIQ security audit rules", () => {
     await assertFails(deleteDoc(doc(db("head"), "employees", "emp-01")));
     await assertSucceeds(setDoc(doc(db("head"), "expenses", "exp-head-line"), expense("bayengage", "head")));
     await assertSucceeds(setDoc(doc(db("head"), "expense_lines", "exp-head-line_bayengage"), expenseLine("exp-head-line", "bayengage")));
+    await assertSucceeds(updateDoc(doc(db("head"), "revenue", "rev-engage"), { ...revenue("bayengage", "admin"), amountMinor: 51_000 }));
+    await assertSucceeds(updateDoc(doc(db("head"), "expenses", "exp-head-line"), { name: "Tools updated", updatedAt: stamp }));
+    await assertSucceeds(updateDoc(doc(db("head"), "expense_lines", "exp-head-line_bayengage"), { name: "Tools updated" }));
     const headDb = db("head");
     const batch = writeBatch(headDb);
     batch.set(doc(headDb, "expenses", "exp-head-batch"), expense("bayengage", "head"));
     batch.set(doc(headDb, "expense_lines", "exp-head-batch_bayengage"), expenseLine("exp-head-batch", "bayengage"));
     await assertSucceeds(batch.commit());
+  });
+
+  it("lets finance and product heads add scoped expenses and infrastructure while viewers stay read-only", async () => {
+    const infra = (productId: string, createdBy: string) => ({
+      name: "Hosting",
+      infraCategory: "hosting",
+      amountMinor: 8_000,
+      currency: "USD",
+      transactionDate: "2026-12-04",
+      financialPeriod: "2026-12",
+      vendor: "Host",
+      description: "",
+      allocationMethod: "equal",
+      allocations: [{ productId, percentBps: 10_000, amountMinor: 8_000 }],
+      allocationTotalMinor: 8_000,
+      productIds: [productId],
+      lineIds: [`infra-${createdBy}_${productId}`],
+      notes: "",
+      illustrative: false,
+      createdBy,
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    });
+    const infraLine = (infrastructureId: string, productId: string) => ({
+      infrastructureId,
+      productId,
+      infraCategory: "hosting",
+      name: "Hosting",
+      amountMinor: 8_000,
+      totalAmountMinor: 8_000,
+      currency: "USD",
+      transactionDate: "2026-12-04",
+      financialPeriod: "2026-12",
+      vendor: "Host",
+      description: "",
+      illustrative: false,
+      status: "posted",
+    });
+
+    await assertSucceeds(setDoc(doc(db("finance"), "expenses", "exp-finance"), expense("bayreviews", "finance")));
+    await assertSucceeds(setDoc(doc(db("finance"), "expense_lines", "exp-finance_bayreviews"), expenseLine("exp-finance", "bayreviews")));
+    await assertSucceeds(setDoc(doc(db("finance"), "expenses", "exp-finance"), { ...expense("bayreviews", "finance"), name: "Tools updated" }));
+    await assertSucceeds(setDoc(doc(db("finance"), "infrastructure_costs", "infra-finance"), infra("bayreviews", "finance")));
+    await assertSucceeds(setDoc(doc(db("finance"), "infrastructure_lines", "infra-finance_bayreviews"), infraLine("infra-finance", "bayreviews")));
+    await assertSucceeds(setDoc(doc(db("finance"), "infrastructure_costs", "infra-finance"), { ...infra("bayreviews", "finance"), name: "Hosting updated" }));
+
+    await assertSucceeds(setDoc(doc(db("head"), "expenses", "exp-head-scope"), expense("bayengage", "head")));
+    await assertSucceeds(setDoc(doc(db("head"), "expenses", "exp-head-scope"), { ...expense("bayengage", "head"), name: "Tools updated" }));
+    await assertFails(setDoc(doc(db("head"), "expenses", "exp-head-other"), expense("bayreviews", "head")));
+    await assertFails(updateDoc(doc(db("head"), "expenses", "exp-reviews"), { name: "Nope", updatedAt: stamp }));
+
+    const headDb = db("head");
+    const batch = writeBatch(headDb);
+    batch.set(doc(headDb, "infrastructure_costs", "infra-head"), infra("bayengage", "head"));
+    batch.set(doc(headDb, "infrastructure_lines", "infra-head_bayengage"), infraLine("infra-head", "bayengage"));
+    await assertSucceeds(batch.commit());
+    await assertSucceeds(getDoc(doc(db("head"), "infrastructure_costs", "infra-head")));
+    await assertSucceeds(setDoc(doc(db("head"), "infrastructure_costs", "infra-head"), { ...infra("bayengage", "head"), name: "Hosting updated" }));
+    await assertFails(getDoc(doc(db("head"), "infrastructure_costs", "infra-01")));
+    await assertFails(updateDoc(doc(db("head"), "infrastructure_costs", "infra-01"), { name: "Nope", updatedAt: stamp }));
+    await assertFails(setDoc(doc(db("head"), "infrastructure_costs", "infra-head-other"), infra("bayreviews", "head")));
+    await assertFails(setDoc(doc(db("head"), "infrastructure_costs", "infra-head-open"), { ...infra("bayengage", "head"), allocations: [], allocationTotalMinor: 0, productIds: [], lineIds: [] }));
+
+    await assertFails(setDoc(doc(db("viewer"), "expenses", "exp-viewer-scope"), expense("bayengage", "viewer")));
+    await assertFails(updateDoc(doc(db("viewer"), "expenses", "exp-engage"), { name: "Nope", updatedAt: stamp }));
+    await assertFails(setDoc(doc(db("viewer"), "infrastructure_costs", "infra-viewer"), infra("bayengage", "viewer")));
+    await assertFails(updateDoc(doc(db("viewer"), "infrastructure_costs", "infra-01"), { name: "Nope", updatedAt: stamp }));
+    await assertSucceeds(setDoc(doc(db("admin"), "infrastructure_costs", "infra-admin"), infra("bayreviews", "admin")));
+    await assertSucceeds(updateDoc(doc(db("admin"), "expenses", "exp-engage"), { name: "Admin edit", updatedAt: stamp }));
   });
 
   it("lets admin and finance keep operational writes without opening them to other roles", async () => {
@@ -490,6 +569,46 @@ describe("BayIQ security audit rules", () => {
     }));
   });
 
+  it("denies unverified accounts and salary-inference fields on share lines", async () => {
+    const unverified = env.authenticatedContext("head", { email: "head@targetbay.dev", email_verified: false }).firestore();
+    await assertFails(getDoc(doc(unverified, "revenue", "rev-engage")));
+    await assertFails(getDoc(doc(unverified, "employee_cost_lines", "emp-01_2026-12_bayengage")));
+    await assertFails(setDoc(doc(db("finance"), "employee_cost_lines", "emp-01_2026-12_bayengage"), {
+      allocationId: "emp-01_2026-12",
+      employeeId: "emp-01",
+      productId: "bayengage",
+      employeeCode: "TB-001",
+      name: "Asha Raman",
+      designation: "Engineer",
+      team: "Engineering",
+      employmentStatus: "active",
+      financialPeriod: "2026-12",
+      currency: "USD",
+      amountMinor: 250_000,
+      percentBps: 5_000,
+      illustrative: false,
+      status: "posted",
+    }));
+    await assertSucceeds(setDoc(doc(db("finance"), "employee_cost_lines", "emp-01_2026-12_bayengage"), {
+      allocationId: "emp-01_2026-12",
+      employeeId: "emp-01",
+      productId: "bayengage",
+      employeeCode: "TB-001",
+      name: "Asha Raman",
+      designation: "Engineer",
+      team: "Engineering",
+      employmentStatus: "active",
+      financialPeriod: "2026-12",
+      currency: "USD",
+      amountMinor: 250_000,
+      illustrative: false,
+      status: "posted",
+    }));
+    const share = await getDoc(doc(db("head"), "employee_cost_lines", "emp-01_2026-12_bayengage"));
+    if (share.data()?.percentBps != null) throw new Error("Product-readable employee shares must not include allocation percentages.");
+    if (share.data()?.amountMinor === 500_000) throw new Error("Product-readable employee shares must not include the full salary.");
+  });
+
   it("denies disabled profiles and client writes to audit logs", async () => {
     await assertFails(getDoc(doc(db("disabled"), "revenue", "rev-engage")));
     await assertFails(getDoc(doc(db("disabled"), "employees", "emp-01")));
@@ -499,5 +618,73 @@ describe("BayIQ security audit rules", () => {
     }));
     await assertFails(getDocs(collection(db("head"), "audit_logs")));
     await assertFails(updateDoc(doc(db("admin"), "expense_audit", "missing"), { action: "tamper" }));
+  });
+
+  it("rejects weak product-head writes, allocation mismatches, and shared-bill totals on lines", async () => {
+    await assertFails(setDoc(doc(db("head"), "expenses", "weak-head"), {
+      ...expense("bayengage", "head"),
+      name: "X".repeat(200),
+    }));
+    await assertFails(setDoc(doc(db("head"), "expenses", "mismatch-head"), {
+      ...expense("bayengage", "head"),
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 1 }],
+    }));
+    await assertFails(setDoc(doc(db("admin"), "expenses", "mismatch-admin"), {
+      ...expense("bayengage", "admin"),
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 1 }],
+    }));
+    await assertFails(setDoc(doc(db("admin"), "expenses", "shared-sum-mismatch"), {
+      ...expense("bayengage", "admin"),
+      expenseType: "shared",
+      allocationMethod: "equal",
+      productId: null,
+      productIds: ["bayengage", "bayreviews"],
+      amountMinor: 40_000,
+      allocations: [
+        { productId: "bayengage", percentBps: 5_000, amountMinor: 10_000 },
+        { productId: "bayreviews", percentBps: 5_000, amountMinor: 10_000 },
+      ],
+      allocationTotalMinor: 40_000,
+    }));
+    await assertSucceeds(setDoc(doc(db("head"), "infrastructure_costs", "infra-head-secure"), {
+      name: "Owned hosting",
+      infraCategory: "hosting",
+      amountMinor: 8_000,
+      currency: "USD",
+      transactionDate: "2026-12-04",
+      financialPeriod: "2026-12",
+      vendor: "Host",
+      description: "",
+      allocationMethod: "equal",
+      allocations: [{ productId: "bayengage", percentBps: 10_000, amountMinor: 8_000 }],
+      allocationTotalMinor: 8_000,
+      productIds: ["bayengage"],
+      lineIds: ["infra-head-secure_bayengage"],
+      notes: "",
+      illustrative: false,
+      createdBy: "head",
+      createdAt: stamp,
+      updatedAt: stamp,
+      status: "posted",
+    }));
+    await assertFails(setDoc(doc(db("head"), "infrastructure_lines", "infra-head-secure_bayengage"), {
+      infrastructureId: "infra-head-secure",
+      productId: "bayengage",
+      infraCategory: "hosting",
+      name: "Owned hosting",
+      amountMinor: 1,
+      totalAmountMinor: 1,
+      currency: "USD",
+      transactionDate: "2026-12-04",
+      financialPeriod: "2026-12",
+      vendor: "Host",
+      description: "",
+      illustrative: false,
+      status: "posted",
+    }));
+    const engageLine = await getDoc(doc(db("head"), "infrastructure_lines", "infra-01_bayengage"));
+    if (engageLine.data()?.totalAmountMinor !== engageLine.data()?.amountMinor) {
+      throw new Error("Product-readable infrastructure lines must not expose the full shared bill.");
+    }
   });
 });
