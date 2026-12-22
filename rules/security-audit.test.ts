@@ -369,6 +369,8 @@ describe("BayIQ security audit rules", () => {
     await assertFails(setDoc(doc(db("viewer"), "users", "other"), profile("admin", [], true)));
     await assertFails(getDocs(collection(db("head"), "users")));
     await assertFails(updateDoc(doc(db("finance"), "users", "viewer"), { role: "admin" }));
+    await assertFails(updateDoc(doc(db("admin"), "users", "viewer"), { role: "admin", productIds: ["bayengage", "bayreviews"] }));
+    await assertFails(setDoc(doc(db("admin"), "managed_users", "new%40targetbay.dev"), { email: "new@targetbay.dev", role: "admin" }));
   });
 
   it("blocks product heads from forging lines, summaries, and cross-product writes", async () => {

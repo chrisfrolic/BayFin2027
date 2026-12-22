@@ -7,6 +7,7 @@ export function cn(...inputs: ClassValue[]) {
 
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) {
+    if (/contact the Admin/i.test(error.message)) return error.message;
     if (/permission/i.test(error.message)) return "You don't have permission to do that.";
     if (/failed to fetch|network/i.test(error.message)) return "Could not reach Firebase. Start the emulators if you are running locally.";
     return error.message;

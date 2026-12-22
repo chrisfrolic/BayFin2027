@@ -11,12 +11,13 @@ import { useState, type FormEvent } from "react";
 import { Navigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
+import { UNREGISTERED_ACCESS_MESSAGE } from "@shared/user-management";
 import { auth, functions, usingEmulators } from "@/lib/firebase";
 import { finishTotpSignIn, isMultiFactorError, mfaErrorMessage, resolverFor } from "@/lib/mfa";
 import { controlClass, errorMessage } from "@/lib/utils";
 
 export default function LoginPage() {
-  const { user, profile, loading, emailVerified, signOutUser, refreshUser } = useAuth();
+  const { user, profile, loading, emailVerified, signOutUser, refreshUser, accessDenied } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -55,9 +56,9 @@ export default function LoginPage() {
   if (!loading && user && emailVerified && !profile) {
     return (
       <div className="grid min-h-screen place-items-center p-6 text-center">
-        <div>
-          <h1 className="text-xl font-semibold">Account access is pending</h1>
-          <p className="mt-2 text-sm text-[#667085]">Ask an administrator to finish provisioning this TargetBay account.</p>
+        <div className="max-w-md">
+          <h1 className="text-xl font-semibold">BayIQ access is not available</h1>
+          <p className="mt-2 text-sm text-[#667085]">{accessDenied ?? UNREGISTERED_ACCESS_MESSAGE}</p>
           <Button className="mt-4" type="button" variant="secondary" onClick={() => void signOutUser()}>
             Sign out
           </Button>

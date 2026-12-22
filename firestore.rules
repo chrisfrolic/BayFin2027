@@ -2,7 +2,8 @@ rules_version = '2';
 // BayIQ Firestore rules. Authorization is enforced here independently of the UI.
 //
 // Assumed data model
-// users/{uid}: email, displayName, role, productIds, companyAccess, createdAt, updatedAt
+// users/{uid}: email, displayName, role, productIds, companyAccess, createdAt, updatedAt, optional disabled, lastLoginAt
+// managed_users/{id}: email, displayName, role, productIds, status, uid, lastLoginAt, companyAccess, createdAt, updatedAt, createdBy
 // products/{id}: name, code, description, status, logoUrl, manager, launchDate, website, archived, illustrative, createdAt, updatedAt, createdBy
 // revenue/{id}: productId, categoryId, amountMinor, currency, transactionDate, financialPeriod, description, referenceNumber, illustrative, createdBy, createdAt, updatedAt, status
 // expenses/{id}: name, categoryId, amountMinor, currency, transactionDate, financialPeriod, vendor, productId, productIds, description, expenseType, allocationMethod, allocations, allocationTotalMinor, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status, optional costType, recurrenceStartMonth, recurrenceEndDate, recurrenceStatus, recurrenceResumeMonth, recurringSourceId, monthOverride, series
@@ -232,7 +233,8 @@ service cloud.firestore {
         && data.companyAccess is bool
         && data.createdAt is string && data.updatedAt is string
         && (!data.keys().hasAny(["disabled"]) || data.disabled is bool)
-        && data.keys().hasOnly(["email", "displayName", "role", "productIds", "companyAccess", "createdAt", "updatedAt", "disabled"]);
+        && (!data.keys().hasAny(["lastLoginAt"]) || data.lastLoginAt == null || (data.lastLoginAt is string && data.lastLoginAt.size() <= 40))
+        && data.keys().hasOnly(["email", "displayName", "role", "productIds", "companyAccess", "createdAt", "updatedAt", "disabled", "lastLoginAt"]);
     }
     function expensePath(expenseId) {
       return /databases/$(database)/documents/expenses/$(expenseId);
@@ -609,11 +611,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow read: if signedIn() && (request.auth.uid == userId || (writerActive() && isAdmin()));
-      allow create: if writerActive() && isAdmin() && validUser(request.resource.data);
-      allow update: if writerActive() && isAdmin()
-        && validUser(request.resource.data)
-        && request.resource.data.email == resource.data.email
-        && request.resource.data.createdAt == resource.data.createdAt;
+      allow create: if false;
       allow update: if signedIn()
         && request.auth.uid == userId
         && validUser(request.resource.data)
@@ -622,8 +620,14 @@ service cloud.firestore {
         && request.resource.data.companyAccess == resource.data.companyAccess
         && request.resource.data.email == resource.data.email
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.get("disabled", false) == resource.data.get("disabled", false);
+        && request.resource.data.get("disabled", false) == resource.data.get("disabled", false)
+        && request.resource.data.get("lastLoginAt", null) == resource.data.get("lastLoginAt", null);
       allow delete: if false;
+    }
+
+    match /managed_users/{id} {
+      allow read: if writerActive() && isAdmin();
+      allow create, update, delete: if false;
     }
 
     match /products/{id} {

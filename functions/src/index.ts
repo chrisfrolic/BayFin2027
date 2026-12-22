@@ -5,13 +5,14 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { getFirestore } from "firebase-admin/firestore";
 import { changeAction, changedKeys, writeAuditLog } from "./audit";
-import { beforeAccountCreated, beforeAccountSignedIn, completeViewerProvision, recordFailedLogin, recordLogout } from "./auth";
+import { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, completeViewerProvision, recordFailedLogin, recordLogout } from "./auth";
 import { assertAppCheck, callableSecurity, requireVerifiedEmail } from "./callable-auth";
 import { recomputePeriod } from "./recompute";
 import { openReportingMonths } from "./open-month";
 import { generateRecurringExpenses } from "./recurring";
+import { createManagedUser, listManagedUsers, setManagedUserStatus, updateManagedUser } from "./user-management";
 
-export { beforeAccountCreated, beforeAccountSignedIn, completeViewerProvision, recordFailedLogin, recordLogout };
+export { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, completeViewerProvision, createManagedUser, listManagedUsers, recordFailedLogin, recordLogout, setManagedUserStatus, updateManagedUser };
 
 function currentFinancialPeriod(now = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -143,6 +144,10 @@ export const onEmployeeWritten = onDocumentWrittenWithAuthContext("employees/{id
 
 export const onUserWritten = onDocumentWrittenWithAuthContext("users/{id}", async (event) => {
   await auditWrite("users", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
+});
+
+export const onManagedUserWritten = onDocumentWrittenWithAuthContext("managed_users/{id}", async (event) => {
+  await auditWrite("managed_users", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);
 });
 
 export const recomputePeriodCallable = onCall(callableSecurity, async (request) => {

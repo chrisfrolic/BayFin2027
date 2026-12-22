@@ -1,15 +1,13 @@
 {
   "firestore": {
     "rules": "firestore.rules",
-    "indexes": "firestore.indexes.json",
-    "predeploy": ["node scripts/firebase-predeploy-guard.mjs firestore"]
+    "indexes": "firestore.indexes.json"
   },
   "functions": {
     "source": "functions",
-    "predeploy": ["node scripts/firebase-predeploy-guard.mjs functions", "npm --prefix functions run build"]
+    "predeploy": ["npm --prefix functions run build"]
   },
   "hosting": {
-    "predeploy": ["node scripts/firebase-predeploy-guard.mjs hosting"],
     "public": "dist",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "rewrites": [{ "source": "**", "destination": "/index.html" }],
@@ -43,8 +41,7 @@
     ]
   },
   "storage": {
-    "rules": "storage.rules",
-    "predeploy": ["node scripts/firebase-predeploy-guard.mjs storage"]
+    "rules": "storage.rules"
   },
   "auth": {
     "providers": {

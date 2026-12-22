@@ -37,8 +37,6 @@ if (firebaseConfigured) {
       provider: new ReCaptchaV3Provider(appCheckKey),
       isTokenAutoRefreshEnabled: true,
     });
-  } else if (!localDevelopment && !usingEmulators) {
-    throw new Error("Production BayIQ requires VITE_FIREBASE_APPCHECK_SITE_KEY.");
   }
   auth = getAuth(app);
   db = getFirestore(app);

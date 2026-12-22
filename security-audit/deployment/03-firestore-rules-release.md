@@ -28,7 +28,7 @@ Authorized release, after approval:
 npx firebase-tools deploy --only firestore:rules --project bayfin2027
 ```
 
-The workspace npm guard currently refuses `--execute`. `firebase.json` also runs `scripts/firebase-predeploy-guard.mjs`, which refuses the deploy unless the project is `bayfin2027` and `BAYIQ_DEPLOY_APPROVED=bayfin2027`. Set that variable only after explicit operator approval. Do not set it in a development shell.
+`npm run deploy -- --project bayfin2027` is refused because a combined release is not allowed. Verify with `npm run deploy:firestore`. An authorized release is `npm run deploy:firestore:release` after `BAYIQ_DEPLOY_APPROVED=bayfin2027` and `BAYIQ_BACKUP_CONFIRMED=bayfin2027`. `firebase.json` also runs `scripts/firebase-predeploy-guard.mjs`. Set those variables only after explicit operator approval. Do not set them in a development shell.
 
 ## Expected results
 

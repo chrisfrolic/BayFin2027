@@ -1,16 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
-import { CURRENCIES, ROLES, type Category, type Role } from "@shared/types";
+import { CURRENCIES, type Category } from "@shared/types";
 import { Field } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
+import { UserManagement } from "@/components/user-management";
 import { useAuth } from "@/context/AuthContext";
-import { ROLE_LABEL } from "@/lib/labels";
 import { canManageAccess } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { deleteIllustrativeData, getSettings, listCategories, listProducts, listUsers, saveCategory, saveSettings, updateUserAccess } from "@/services/api";
+import { deleteIllustrativeData, getSettings, listCategories, listProducts, saveCategory, saveSettings } from "@/services/api";
 
 export default function SettingsPage() {
   const { profile } = useAuth();
@@ -18,7 +18,6 @@ export default function SettingsPage() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const expenseCategories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
   const revenueCategories = useQuery({ queryKey: ["categories", "revenue"], queryFn: () => listCategories("revenue_categories") });
-  const users = useQuery({ queryKey: ["users"], queryFn: listUsers, enabled: profile?.role === "admin" });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const [pending, setPending] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -78,39 +77,7 @@ export default function SettingsPage() {
         <CategoryCard title="Revenue categories" categories={revenueCategories.data ?? []} onAdd={(name) => void addCategory("revenue_categories", name)} onToggle={(category) => void saveCategory("revenue_categories", { ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
         <CategoryCard title="Expense categories" categories={expenseCategories.data ?? []} onAdd={(name) => void addCategory("expense_categories", name)} onToggle={(category) => void saveCategory("expense_categories", { ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
       </div>
-      <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
-        <h2 className="font-semibold">Access</h2>
-        <p className="mt-1 text-sm text-[#667085]">New TargetBay accounts start as viewers with no products. Grant a role here. Product Heads manage their assigned products. Company payroll stays with Admin and HR / Finance.</p>
-        <div className="mt-4 space-y-4">
-          {(users.data ?? []).map((user) => (
-            <form key={user.id} className="grid gap-3 border-t border-[#F2F4F7] pt-4 md:grid-cols-[1fr_180px_auto]" onSubmit={(event) => {
-              event.preventDefault();
-              const form = new FormData(event.currentTarget);
-              const productIds = (products.data ?? []).filter((product) => form.get(`product-${product.id}`) === "on").map((product) => product.id);
-              void updateUserAccess({ ...user, role: String(form.get("role")) as Role, companyAccess: form.get("companyAccess") === "on", disabled: form.get("disabled") === "on", productIds, displayName: user.displayName }).then(() => {
-                toast.success(`Updated ${user.displayName}`);
-                return client.invalidateQueries({ queryKey: ["users"] });
-              }).catch((error: unknown) => toast.error(errorMessage(error)));
-            }}>
-              <div>
-                <p className="font-medium">{user.displayName}</p>
-                <p className="text-xs text-[#667085]">{user.email}</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {(products.data ?? []).filter((product) => !product.archived).map((product) => (
-                    <label key={product.id} className="flex items-center gap-1 text-xs"><input type="checkbox" name={`product-${product.id}`} defaultChecked={user.productIds.includes(product.id)} />{product.name}</label>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <select name="role" className={controlClass} defaultValue={user.role}>{ROLES.map((role) => <option key={role} value={role}>{ROLE_LABEL[role]}</option>)}</select>
-                <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" name="companyAccess" defaultChecked={user.companyAccess} /> Company-wide read</label>
-                <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" name="disabled" defaultChecked={user.disabled === true} /> Disabled</label>
-              </div>
-              <Button type="submit" variant="secondary">Save access</Button>
-            </form>
-          ))}
-        </div>
-      </section>
+      <UserManagement products={products.data ?? []} />
       <section className="rounded-2xl border border-rose-200 bg-white p-5">
         <h2 className="font-semibold">Illustrative sample data</h2>
         <p className="mt-1 text-sm text-[#667085]">Removes products, records, employees, and summaries marked as illustrative. Records you added are kept.</p>

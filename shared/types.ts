@@ -259,6 +259,9 @@ export interface Category {
   createdAt: string;
 }
 
+export const ACCOUNT_STATUSES = ["active", "inactive"] as const;
+export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -267,8 +270,24 @@ export interface UserProfile {
   productIds: string[];
   companyAccess: boolean;
   disabled?: boolean;
+  lastLoginAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ManagedUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: Role;
+  productIds: string[];
+  status: AccountStatus;
+  uid: string | null;
+  lastLoginAt: string | null;
+  companyAccess: boolean;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
 }
 
 export interface AppSettings {

@@ -1,6 +1,8 @@
 import { formatAxisMoney, formatBps, formatMoney } from "@shared/money";
 import { periodLabel } from "@shared/periods";
+import { useId, useMemo, useState } from "react";
 import { Cell, ComposedChart, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Bar, CartesianGrid, Legend } from "recharts";
+import { axisTicks, columnHeight, niceChartMax } from "@/lib/chart-scale";
 
 const CHART_COLORS = ["#6D28D9", "#0F766E", "#B45309", "#1D4ED8", "#BE123C", "#475569", "#7C3AED", "#0369A1"];
 
@@ -57,31 +59,222 @@ export function RevenueTrendChart({ points, currency }: { points: { period: stri
   );
 }
 
+type RevenueExpensePoint = {
+  period: string;
+  revenueMinor: number;
+  expenseMinor: number;
+  recorded?: boolean;
+};
+
+const REVENUE_PALETTE = { top: "#6EE7B7", frontFrom: "#34D399", frontTo: "#047857", side: "#065F46" };
+const EXPENSE_PALETTE = { top: "#FDA4AF", frontFrom: "#FB7185", frontTo: "#BE123C", side: "#9F1239" };
+
+function Column3D({
+  x,
+  baseline,
+  width,
+  height,
+  depthX,
+  depthY,
+  palette,
+  gradientId,
+  active,
+  delayMs,
+}: {
+  x: number;
+  baseline: number;
+  width: number;
+  height: number;
+  depthX: number;
+  depthY: number;
+  palette: typeof REVENUE_PALETTE;
+  gradientId: string;
+  active: boolean;
+  delayMs: number;
+}) {
+  if (height <= 0) return null;
+  const y = baseline - height;
+  const lift = active ? 5 : 0;
+  return (
+    <g
+      className="chart-3d-column"
+      style={{ animationDelay: `${delayMs}ms`, transform: `translateY(${-lift}px)` }}
+    >
+      <ellipse cx={x + width / 2 + depthX / 2} cy={baseline + 5} rx={width * 0.62} ry={4.5} fill="rgba(15, 23, 42, 0.12)" />
+      <polygon
+        points={`${x + width},${y} ${x + width + depthX},${y - depthY} ${x + width + depthX},${baseline - depthY} ${x + width},${baseline}`}
+        fill={palette.side}
+      />
+      <rect x={x} y={y} width={width} height={height} fill={`url(#${gradientId})`} />
+      <rect x={x + 1.5} y={y + 2} width={Math.max(2, width * 0.18)} height={Math.max(0, height - 4)} fill="rgba(255,255,255,0.28)" />
+      <polygon
+        points={`${x},${y} ${x + depthX},${y - depthY} ${x + width + depthX},${y - depthY} ${x + width},${y}`}
+        fill={palette.top}
+      />
+    </g>
+  );
+}
+
 export function RevenueExpenseTrendChart({
   points,
   currency,
+  loading = false,
 }: {
-  points: { period: string; revenueMinor: number; expenseMinor: number }[];
+  points: RevenueExpensePoint[];
   currency: string;
+  loading?: boolean;
 }) {
-  const data = points.map((point) => ({ ...point, label: periodLabel(point.period) }));
+  const chartId = useId().replace(/:/g, "");
+  const [hover, setHover] = useState<{ period: string; metric: "Revenue" | "Expenses"; amountMinor: number; recorded: boolean; x: number; y: number } | null>(null);
+  const data = useMemo(
+    () => points.map((point) => ({ ...point, label: periodLabel(point.period), recorded: point.recorded !== false })),
+    [points],
+  );
+  const maxMinor = niceChartMax(Math.max(0, ...data.flatMap((point) => [point.revenueMinor, point.expenseMinor])));
+  const ticks = axisTicks(maxMinor);
+  const width = Math.max(560, data.length * 92);
+  const height = 292;
+  const pad = { top: 28, right: 18, bottom: 46, left: 58 };
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+  const baseline = pad.top + plotHeight;
+  const slot = data.length === 0 ? plotWidth : plotWidth / data.length;
+  const barWidth = Math.min(22, Math.max(12, slot * 0.22));
+  const gap = Math.max(6, barWidth * 0.35);
+  const depthX = Math.max(7, barWidth * 0.42);
+  const depthY = Math.max(5, barWidth * 0.28);
+
+  if (loading) {
+    return (
+      <div className="chart-3d-shell" aria-live="polite" aria-busy="true">
+        <div className="chart-3d-legend">
+          <span><i className="chart-3d-swatch chart-3d-swatch-revenue" />Revenue</span>
+          <span><i className="chart-3d-swatch chart-3d-swatch-expense" />Expenses</span>
+        </div>
+        <div className="chart-3d-loading" aria-label="Loading financial data">
+          {Array.from({ length: 4 }, (_, index) => (
+            <div key={index} className="chart-3d-loading-group">
+              <span className="chart-3d-loading-bar chart-3d-loading-revenue" style={{ animationDelay: `${index * 90}ms` }} />
+              <span className="chart-3d-loading-bar chart-3d-loading-expense" style={{ animationDelay: `${index * 90 + 40}ms` }} />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="h-64 min-w-0">
-      <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="#EEF0F4" vertical={false} />
-          <XAxis dataKey="label" tick={axisTick} axisLine={false} tickLine={false} />
-          <YAxis tickFormatter={formatAxisMoney} tick={axisTick} axisLine={false} tickLine={false} width={52} />
-          <Tooltip
-            formatter={(value, name) => [formatMoney(Number(value ?? 0), currency), String(name)]}
-            labelStyle={{ color: "#12141A" }}
-            contentStyle={tooltipStyle}
-          />
-          <Legend />
-          <Bar dataKey="expenseMinor" name="Expenses" fill="#94A3B8" radius={[4, 4, 0, 0]} maxBarSize={24} />
-          <Line dataKey="revenueMinor" name="Revenue" stroke="#6D28D9" strokeWidth={2.5} dot={{ r: 3, fill: "#6D28D9" }} />
-        </ComposedChart>
-      </ResponsiveContainer>
+    <div className="chart-3d-shell">
+      <div className="chart-3d-legend">
+        <span><i className="chart-3d-swatch chart-3d-swatch-revenue" />Revenue</span>
+        <span><i className="chart-3d-swatch chart-3d-swatch-expense" />Expenses</span>
+      </div>
+      <div className="chart-3d-scroll">
+        <svg className="chart-3d-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Monthly revenue and expense columns">
+          <defs>
+            <linearGradient id={`${chartId}-revenue`} x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0%" stopColor={REVENUE_PALETTE.frontTo} />
+              <stop offset="55%" stopColor={REVENUE_PALETTE.frontFrom} />
+              <stop offset="100%" stopColor="#A7F3D0" />
+            </linearGradient>
+            <linearGradient id={`${chartId}-expense`} x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0%" stopColor={EXPENSE_PALETTE.frontTo} />
+              <stop offset="55%" stopColor={EXPENSE_PALETTE.frontFrom} />
+              <stop offset="100%" stopColor="#FECDD3" />
+            </linearGradient>
+            <linearGradient id={`${chartId}-bg`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#F8FAFC" />
+              <stop offset="100%" stopColor="#FFFFFF" />
+            </linearGradient>
+          </defs>
+          <rect x="0" y="0" width={width} height={height} rx="12" fill={`url(#${chartId}-bg)`} />
+          {ticks.map((tick) => {
+            const y = baseline - (tick / maxMinor) * plotHeight;
+            return (
+              <g key={tick}>
+                <line x1={pad.left} x2={width - pad.right} y1={y} y2={y} stroke="#E6E8EF" strokeDasharray={tick === 0 ? undefined : "3 5"} />
+                <text x={pad.left - 8} y={y + 4} textAnchor="end" fill="#667085" fontSize="11">{formatAxisMoney(tick)}</text>
+              </g>
+            );
+          })}
+          {data.map((point, index) => {
+            const groupX = pad.left + slot * index + slot / 2;
+            const revenueX = groupX - gap / 2 - barWidth;
+            const expenseX = groupX + gap / 2;
+            const revenueHeight = columnHeight(point.revenueMinor, maxMinor, plotHeight);
+            const expenseHeight = columnHeight(point.expenseMinor, maxMinor, plotHeight);
+            return (
+              <g key={point.period}>
+                <Column3D
+                  x={revenueX}
+                  baseline={baseline}
+                  width={barWidth}
+                  height={revenueHeight}
+                  depthX={depthX}
+                  depthY={depthY}
+                  palette={REVENUE_PALETTE}
+                  gradientId={`${chartId}-revenue`}
+                  active={hover?.period === point.period && hover.metric === "Revenue"}
+                  delayMs={index * 70}
+                />
+                <Column3D
+                  x={expenseX}
+                  baseline={baseline}
+                  width={barWidth}
+                  height={expenseHeight}
+                  depthX={depthX}
+                  depthY={depthY}
+                  palette={EXPENSE_PALETTE}
+                  gradientId={`${chartId}-expense`}
+                  active={hover?.period === point.period && hover.metric === "Expenses"}
+                  delayMs={index * 70 + 35}
+                />
+                <rect
+                  x={revenueX - 4}
+                  y={pad.top}
+                  width={barWidth + depthX + 8}
+                  height={plotHeight + depthY}
+                  fill="transparent"
+                  className="chart-3d-hit"
+                  onMouseEnter={(event) => setHover({ period: point.period, metric: "Revenue", amountMinor: point.revenueMinor, recorded: point.recorded, x: event.clientX, y: event.clientY })}
+                  onMouseMove={(event) => setHover({ period: point.period, metric: "Revenue", amountMinor: point.revenueMinor, recorded: point.recorded, x: event.clientX, y: event.clientY })}
+                  onMouseLeave={() => setHover(null)}
+                >
+                  <title>{`${point.label} · Revenue · ${point.recorded ? formatMoney(point.revenueMinor, currency) : "No data"}`}</title>
+                </rect>
+                <rect
+                  x={expenseX - 4}
+                  y={pad.top}
+                  width={barWidth + depthX + 8}
+                  height={plotHeight + depthY}
+                  fill="transparent"
+                  className="chart-3d-hit"
+                  onMouseEnter={(event) => setHover({ period: point.period, metric: "Expenses", amountMinor: point.expenseMinor, recorded: point.recorded, x: event.clientX, y: event.clientY })}
+                  onMouseMove={(event) => setHover({ period: point.period, metric: "Expenses", amountMinor: point.expenseMinor, recorded: point.recorded, x: event.clientX, y: event.clientY })}
+                  onMouseLeave={() => setHover(null)}
+                >
+                  <title>{`${point.label} · Expenses · ${point.recorded ? formatMoney(point.expenseMinor, currency) : "No data"}`}</title>
+                </rect>
+                {!point.recorded || (point.revenueMinor === 0 && point.expenseMinor === 0) ? (
+                  <text x={groupX} y={baseline - 8} textAnchor="middle" fill="#98A2B3" fontSize="10">
+                    {point.recorded ? "0" : "—"}
+                  </text>
+                ) : null}
+                <text x={groupX + depthX / 2} y={height - 18} textAnchor="middle" fill="#344054" fontSize="11" fontWeight="600">
+                  {point.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      {hover ? (
+        <div className="chart-3d-tooltip" role="status" style={{ left: hover.x + 12, top: hover.y + 12 }}>
+          <strong>{periodLabel(hover.period)}</strong>
+          <span>{hover.metric}</span>
+          <span>{hover.recorded ? formatMoney(hover.amountMinor, currency) : "No data"}</span>
+        </div>
+      ) : null}
     </div>
   );
 }

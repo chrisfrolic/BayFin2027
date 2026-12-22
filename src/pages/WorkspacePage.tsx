@@ -3,7 +3,7 @@ import { DollarSign, Percent, Receipt, Scale, Server, Users, Wallet } from "luci
 import { useMemo, useState } from "react";
 import { visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { formatBps, formatMoney, percentChangeBps } from "@shared/money";
-import { periodLabel, periodsEnding, previousPeriod, reportingPeriodsAscending } from "@shared/periods";
+import { periodLabel, previousPeriod, reportingPeriodsAscending } from "@shared/periods";
 import { DonutChart, NetTrendChart, RevenueExpenseTrendChart } from "@/components/charts";
 import { CategoryShareTable, DashboardPanel, DashboardTable, InsightStat } from "@/components/dashboard";
 import { KpiCard } from "@/components/kpi-card";
@@ -25,9 +25,7 @@ export default function WorkspacePage() {
   const company = profile ? hasCompanyAccess(profile) : false;
   const choices = (products.data ?? []).filter((product) => !product.archived && (company || profile?.productIds.includes(product.id)));
   const selected = choices.some((product) => product.id === productId) ? productId : choices[0]?.id;
-  const periods = periodsEnding(period, 12);
   const chartPeriods = reportingPeriodsAscending(period);
-  const trendPeriods = [...new Set([...periods, ...chartPeriods])];
   const current = useQuery({ queryKey: ["summary", currency, period, selected], enabled: !!selected, queryFn: () => getSummary(currency, period, selected ?? null) });
   const prior = useQuery({
     queryKey: ["summary", currency, previousPeriod(period), selected, "prev"],
@@ -35,9 +33,9 @@ export default function WorkspacePage() {
     queryFn: () => getSummary(currency, previousPeriod(period), selected ?? null),
   });
   const trend = useQuery({
-    queryKey: ["summaries", currency, selected, trendPeriods.join("|")],
+    queryKey: ["summaries", currency, selected, chartPeriods.join("|")],
     enabled: !!selected,
-    queryFn: () => Promise.all(trendPeriods.map((item) => getSummaryIfPresent(currency, item, selected ?? null))),
+    queryFn: () => Promise.all(chartPeriods.map((item) => getSummaryIfPresent(currency, item, selected ?? null))),
   });
   const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
   const sharesEnabled = !!profile && !!selected && canViewProductEmployeeShares(profile, selected);
@@ -66,8 +64,8 @@ export default function WorkspacePage() {
   const summary = current.data;
   if (!summary) return <EmptyState title="No figures yet" body="This product has no calculated summary for the selected month." />;
 
-  const summaryFor = (item: string) => trend.data?.[trendPeriods.indexOf(item)];
-  const points = periods.map((item) => ({
+  const summaryFor = (item: string) => trend.data?.[chartPeriods.indexOf(item)];
+  const points = chartPeriods.map((item) => ({
     period: item,
     revenueMinor: summaryFor(item)?.revenueMinor ?? 0,
     expenseMinor: summaryFor(item)?.expenseMinor ?? 0,
@@ -124,7 +122,7 @@ export default function WorkspacePage() {
 
       <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
         <DashboardPanel title="Monthly revenue and expense trend" description={`${selectedName} : From Dec 2026. Revenue and allocated employee, infrastructure, and other costs.`}>
-          {trend.isLoading ? <p className="dash-muted flex h-64 items-center justify-center">Loading financial data…</p> : null}
+          {trend.isLoading ? <RevenueExpenseTrendChart points={[]} currency={currency} loading /> : null}
           {trend.error ? <ErrorNote message={errorMessage(trend.error)} /> : null}
           {!trend.isLoading && !trend.error && !chartHasData ? <p className="dash-muted flex h-64 items-center justify-center">No data available</p> : null}
           {!trend.isLoading && !trend.error && chartHasData ? <RevenueExpenseTrendChart points={chartPoints} currency={currency} /> : null}

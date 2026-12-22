@@ -3,6 +3,7 @@ import { doc, getDoc, onSnapshot } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { normalizeRole, type UserProfile } from "@shared/types";
+import { INACTIVE_ACCESS_MESSAGE, UNREGISTERED_ACCESS_MESSAGE } from "@shared/user-management";
 import { auth, database, functions } from "@/lib/firebase";
 
 interface AuthState {
@@ -10,6 +11,7 @@ interface AuthState {
   profile: UserProfile | null;
   loading: boolean;
   emailVerified: boolean;
+  accessDenied: string | null;
   signOutUser: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -20,6 +22,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [accessDenied, setAccessDenied] = useState<string | null>(null);
 
   useEffect(() => {
     if (!auth) {
@@ -27,11 +30,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     let unsubscribeProfile = () => {};
+    let mapping = false;
     const unsubscribeAuth = onAuthStateChanged(auth, (next) => {
       unsubscribeProfile();
+      mapping = false;
       setUser(next);
       if (!next) {
         setProfile(null);
+        setAccessDenied(null);
         setLoading(false);
         return;
       }
@@ -41,19 +47,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         (snapshot) => {
           if (!snapshot.exists()) {
             setProfile(null);
-            setLoading(false);
             if (next.emailVerified && functions) {
-              void httpsCallable(functions, "completeViewerProvision")().catch(() => undefined);
+              setLoading(true);
+              if (mapping) return;
+              mapping = true;
+              void httpsCallable(functions, "completeUserMapping")()
+                .then(() => undefined)
+                .catch((error: unknown) => {
+                  const message = error instanceof Error ? error.message : UNREGISTERED_ACCESS_MESSAGE;
+                  setAccessDenied(/inactive|disabled/i.test(message) ? INACTIVE_ACCESS_MESSAGE : UNREGISTERED_ACCESS_MESSAGE);
+                  setLoading(false);
+                });
+              return;
             }
+            setAccessDenied(next.emailVerified ? UNREGISTERED_ACCESS_MESSAGE : null);
+            setLoading(false);
             return;
           }
           const data = snapshot.data() as Omit<UserProfile, "id">;
           if (data.disabled === true) {
             setProfile(null);
+            setAccessDenied(INACTIVE_ACCESS_MESSAGE);
             setLoading(false);
-            if (auth) void signOut(auth);
             return;
           }
+          setAccessDenied(null);
           setProfile({ id: snapshot.id, ...data, role: normalizeRole(data.role) });
           setLoading(false);
         },
@@ -74,6 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       loading,
       emailVerified: user?.emailVerified === true,
+      accessDenied,
       signOutUser: async () => {
         if (functions) {
           try {
@@ -91,7 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(auth.currentUser);
       },
     }),
-    [user, profile, loading],
+    [user, profile, loading, accessDenied],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

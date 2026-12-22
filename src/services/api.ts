@@ -14,7 +14,8 @@ import {
 import { commonEmployeeGroupName, commonEmployeeTeamId, compareEmployeeCostNames } from "@shared/employee-costs";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeCostType, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, planRecurringFutureUpdate, recurringOccurrenceId, seriesFromExpense, seriesTemplateFromExpense } from "@shared/recurring-expenses";
 import { prepareAllocation, summaryDocId } from "@shared/finance";
-import { CURRENCIES, normalizeRole, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
+import { CURRENCIES, normalizeRole, type AccountStatus, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type ManagedUser, type Product, type RevenueRecord, type Role, type UserProfile } from "@shared/types";
+import { companyAccessForRole, managedUserDocId, statusFromDisabled } from "@shared/user-management";
 import { httpsCallable } from "firebase/functions";
 import { auth, database, functions } from "@/lib/firebase";
 import { carriedRecordId, carriedTransactionDate, infrastructureToCarry } from "@shared/open-month";
@@ -123,16 +124,61 @@ export async function listUsers(): Promise<UserProfile[]> {
   return items.map((user) => ({ ...user, role: normalizeRole(user.role) })).sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
-export async function updateUserAccess(user: UserProfile): Promise<void> {
+function callableFunctions() {
+  if (!functions) throw new Error("Firebase is not configured. Copy .env.example and set the project keys.");
+  return functions;
+}
+
+export async function listManagedUsers(): Promise<ManagedUser[]> {
   await requireAdminProfile();
-  await updateDoc(doc(database(), "users", user.id), {
-    displayName: user.displayName.trim(),
-    role: normalizeRole(user.role),
-    productIds: user.productIds,
-    companyAccess: user.companyAccess,
-    disabled: user.disabled === true,
-    updatedAt: new Date().toISOString(),
-  });
+  try {
+    const result = await httpsCallable<unknown, { users: ManagedUser[] }>(callableFunctions(), "listManagedUsers")();
+    return (result.data.users ?? []).map((user) => ({ ...user, role: normalizeRole(user.role) }));
+  } catch (error) {
+    const users = await listUsers();
+    if (users.length === 0) throw error;
+    return users.map((user) => ({
+      id: managedUserDocId(user.email),
+      email: user.email,
+      displayName: user.displayName,
+      role: user.role,
+      productIds: user.productIds,
+      status: statusFromDisabled(user.disabled),
+      uid: user.id,
+      lastLoginAt: user.lastLoginAt ?? null,
+      companyAccess: user.companyAccess || companyAccessForRole(user.role),
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+      createdBy: "system",
+    }));
+  }
+}
+
+export async function createManagedUser(input: {
+  displayName: string;
+  email: string;
+  role: Role;
+  productIds: string[];
+  status: AccountStatus;
+}): Promise<void> {
+  await requireAdminProfile();
+  await httpsCallable(callableFunctions(), "createManagedUser")(input);
+}
+
+export async function updateManagedUser(input: {
+  id: string;
+  displayName: string;
+  role: Role;
+  productIds: string[];
+  status: AccountStatus;
+}): Promise<void> {
+  await requireAdminProfile();
+  await httpsCallable(callableFunctions(), "updateManagedUser")(input);
+}
+
+export async function setManagedUserStatus(id: string, status: AccountStatus): Promise<void> {
+  await requireAdminProfile();
+  await httpsCallable(callableFunctions(), "setManagedUserStatus")({ id, status });
 }
 
 async function currentProfile(): Promise<UserProfile | null> {

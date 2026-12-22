@@ -19,7 +19,6 @@ const EmployeesPage = lazy(() => import("@/pages/EmployeesPage"));
 const InfrastructurePage = lazy(() => import("@/pages/InfrastructurePage"));
 const ReportsPage = lazy(() => import("@/pages/ReportsPage"));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
-const SecurityPage = lazy(() => import("@/pages/SecurityPage"));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: 1 } },
@@ -80,7 +79,6 @@ export default function App() {
                     <Route path="infrastructure" element={<RequireInfrastructureCosts><InfrastructurePage /></RequireInfrastructureCosts>} />
                     <Route path="reports" element={<ReportsPage />} />
                     <Route path="settings" element={<RequireAdminModule><SettingsPage /></RequireAdminModule>} />
-                    <Route path="security" element={<SecurityPage />} />
                   </Route>
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

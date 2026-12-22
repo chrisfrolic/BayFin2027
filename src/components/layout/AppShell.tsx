@@ -9,13 +9,12 @@ import {
   Receipt,
   Server,
   Settings,
-  Shield,
   Users,
   Wallet,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { CURRENCIES } from "@shared/types";
 import { periodLabel, reportingPeriods } from "@shared/periods";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -47,8 +46,7 @@ const META: Record<string, { title: string; description: string }> = {
   "/employees": { title: "Employee Costs", description: "Payroll cost and product allocation" },
   "/infrastructure": { title: "Infrastructure Costs", description: "AWS, Firebase, hosting, and shared platform cost" },
   "/reports": { title: "Reports", description: "Filter, review, and export financial reports" },
-  "/settings": { title: "Settings", description: "Company defaults, categories, and access" },
-  "/security": { title: "Security", description: "Email verification and authenticator enrollment" },
+  "/settings": { title: "Settings", description: "Company defaults, categories, and user management" },
 };
 
 export function AppShell() {
@@ -57,7 +55,6 @@ export function AppShell() {
   const { currency, period, productId, setCurrency, setPeriod, setProductId, headerAction } = useFilters();
   const [open, setOpen] = useState(false);
   const location = useLocation();
-  const navigate = useNavigate();
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts, enabled: !!profile });
   const meta = META[location.pathname] ?? META["/"];
   const company = profile ? hasCompanyAccess(profile) : false;
@@ -184,11 +181,6 @@ export function AppShell() {
               </DropdownMenuTrigger>
               <DropdownMenuContent>
                 <div className="px-3 py-2 text-xs text-[#667085]">{profile?.email}</div>
-                <DropdownMenuItem onSelect={() => navigate("/security")}>
-                  <span className="inline-flex items-center gap-2">
-                    <Shield className="size-4" /> Security
-                  </span>
-                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void signOutUser()}>
                   <span className="inline-flex items-center gap-2">
                     <LogOut className="size-4" /> Sign out
