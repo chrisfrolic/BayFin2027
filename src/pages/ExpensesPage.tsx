@@ -302,7 +302,7 @@ export default function ExpensesPage() {
       {writable ? (
         <FinanceImportCard
           title="Import expenses"
-          instructions="Columns: Date or Month, Product, Expense Category, Expense Subcategory, Vendor, Cost Type, Description, Amount, Currency, Payment Status. Cost Type is One Time or Recurring. Blank Cost Type is One Time. Use Allocations for shared costs, for example BayEngage 60%; BayRewards 40%. Rows must match the selected month and product filter."
+          instructions="Cost Type is One Time or Recurring. Blank Cost Type is One Time."
           templateName="bayiq-expense-import-template.xlsx"
           templateRows={EXPENSE_TEMPLATE_ROWS}
           previewColumns={["Date", "Name", "Category", "Amount", "Currency", "Product"]}
