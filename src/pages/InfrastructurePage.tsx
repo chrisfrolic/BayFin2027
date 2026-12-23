@@ -1,13 +1,13 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Server } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
 import { periodLabel } from "@shared/periods";
-import { CURRENCIES, INFRA_CATEGORIES, type AllocationMethod, type InfrastructureCost } from "@shared/types";
+import { CURRENCIES, INFRA_CATEGORIES, type AllocationMethod, type InfraCategory, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
 import { KpiCard } from "@/components/kpi-card";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
@@ -18,7 +18,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { INFRA_LABEL } from "@/lib/labels";
-import { canViewCompanyInfrastructure, canWriteInfrastructure, infrastructureLineProductIds, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
+import { canViewCompanyInfrastructure, canWriteInfrastructure, hasCompanyAccess, infrastructureLineProductIds, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
 
@@ -34,6 +34,18 @@ const schema = z.object({
   notes: z.string().max(500),
 });
 
+interface InfraRow {
+  id: string;
+  transactionDate: string;
+  name: string;
+  infraCategory: InfraCategory;
+  amountMinor: number;
+  currency: string;
+  vendor: string;
+  allocations: { productId: string; percentBps?: number }[];
+  parent: InfrastructureCost | null;
+}
+
 export default function InfrastructurePage() {
   const { profile } = useAuth();
   const { currency, period, productId } = useFilters();
@@ -41,7 +53,7 @@ export default function InfrastructurePage() {
   const writable = profile ? canWriteInfrastructure(profile) : false;
   const companyBills = profile ? canViewCompanyInfrastructure(profile.role) : false;
   const productHead = profile ? isProductHead(profile.role) : false;
-  const usingParents = companyBills && productId === "all";
+  const companyLineView = profile ? hasCompanyAccess(profile) && !companyBills : false;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState(false);
@@ -53,55 +65,45 @@ export default function InfrastructurePage() {
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const visibleProductIds = (products.data ?? []).map((product) => product.id);
   const lineProductIds = profile ? infrastructureLineProductIds(profile, productId, visibleProductIds) : [];
-  const records = useQuery({ queryKey: ["infra", currency, period], enabled: !!profile && (usingParents || productHead), queryFn: () => listInfrastructure(currency, period) });
+  const records = useQuery({ queryKey: ["infra", currency, period], enabled: !!profile && (companyBills || productHead), queryFn: () => listInfrastructure(currency, period) });
   const lines = useQuery({
     queryKey: ["infra-lines", currency, period, productId, lineProductIds.join("|")],
-    enabled: !!profile && !usingParents && (productId !== "all" || lineProductIds.length > 0 || products.isFetched),
+    enabled: !!profile && !companyBills && (productId !== "all" || lineProductIds.length > 0 || products.isFetched),
     queryFn: () => listInfrastructureLines(currency, period, lineProductIds),
   });
   const summary = useQuery({ queryKey: ["summary", currency, period, "weights"], enabled: open && companyBills, queryFn: () => getSummary(currency, period, null) });
   const form = useForm({ resolver: zodResolver(schema) });
-  const source = usingParents || productHead ? records.data ?? [] : [];
-  const filtered = source.filter((record) => record.status === "posted" && record.name.toLowerCase().includes(search.toLowerCase()) && (!productHead || productId === "all" || record.productIds.includes(productId)));
-  const lineRows = (lines.data ?? []).filter((record) => record.status === "posted" && record.name.toLowerCase().includes(search.toLowerCase()));
-  const ownedIds = useMemo(() => new Set(filtered.map((record) => record.id)), [filtered]);
-  const sharedLines = productHead ? lineRows.filter((record) => !ownedIds.has(record.infrastructureId)) : lineRows;
-  const tableParents = usingParents || productHead ? filtered : [];
-  const tableLines = usingParents ? [] : productHead ? sharedLines : lineRows;
-  const total = tableParents.length + tableLines.length;
-  const totalAmountMinor = usingParents
-    ? (records.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0)
-    : (lines.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0);
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
-  const exportRows = usingParents
-    ? filtered.map((record) => ({
-      Date: record.transactionDate,
-      Name: record.name,
-      Category: INFRA_LABEL[record.infraCategory],
-      Amount: majorUnits(record.amountMinor),
-      Currency: record.currency,
-      Vendor: record.vendor,
-    }))
-    : [
-      ...tableParents.map((record) => ({
-        Date: record.transactionDate,
-        Name: record.name,
-        Product: record.productIds.map(productName).join(", "),
-        Category: INFRA_LABEL[record.infraCategory],
-        Amount: majorUnits(record.amountMinor),
-        Currency: record.currency,
-        Vendor: record.vendor,
-      })),
-      ...tableLines.map((record) => ({
-        Date: record.transactionDate,
-        Name: record.name,
-        Product: productName(record.productId),
-        Category: INFRA_LABEL[record.infraCategory],
-        Amount: majorUnits(record.amountMinor),
-        Currency: record.currency,
-        Vendor: record.vendor,
-      })),
-    ];
+  const postedParents = (records.data ?? []).filter((record) => record.status === "posted");
+  const postedLines = (lines.data ?? []).filter((record) => record.status === "posted");
+  const tableRows = useMemo(
+    () => buildRows({
+      companyBills,
+      productHead,
+      companyLineView,
+      productId,
+      parents: postedParents,
+      lines: postedLines,
+    }),
+    [companyBills, productHead, companyLineView, productId, records.data, lines.data],
+  );
+  const filtered = tableRows.filter((record) => matchesSearch(record, search, productName));
+  const totalAmountMinor = companyBills && productId === "all"
+    ? postedParents.reduce((sum, record) => sum + record.amountMinor, 0)
+    : companyBills
+      ? postedParents.reduce((sum, record) => sum + allocatedAmount(record, productId), 0)
+      : postedLines.reduce((sum, record) => sum + record.amountMinor, 0);
+  const exportRows = filtered.map((record) => ({
+    Date: record.transactionDate,
+    Name: record.name,
+    Category: INFRA_LABEL[record.infraCategory],
+    Amount: majorUnits(record.amountMinor),
+    Product: allocationLabel(record.allocations, productName),
+    Currency: record.currency,
+    Vendor: record.vendor,
+  }));
+
+  useEffect(() => { setPage(0); }, [productId, period, currency, search]);
 
   function start(record?: InfrastructureCost) {
     setEditing(record ?? null);
@@ -133,11 +135,12 @@ export default function InfrastructurePage() {
       if (amountMinor === 0) throw new Error("Amount cannot be zero.");
       const allocations = rowsToAllocation({
         amountMinor,
-        expenseType: rows.some((row) => row.productId) ? "shared" : "company",
+        expenseType: "shared",
         method,
         rows,
         revenueWeights: (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) })),
       });
+      if (allocations.length === 0) throw new Error("Allocate this cost across products. Percentages must total 100%.");
       if (productHead && !ownsAssignedProducts(profile, allocations.map((slice) => slice.productId))) {
         throw new Error("Product Heads can add infrastructure costs only for assigned products.");
       }
@@ -165,14 +168,10 @@ export default function InfrastructurePage() {
   }
 
   if (!profile) return null;
-  if (products.isLoading || ((usingParents || productHead) && records.isLoading) || (!usingParents && lines.isLoading)) return <LoadingBlock />;
+  if (products.isLoading || ((companyBills || productHead) && records.isLoading) || (!companyBills && lines.isLoading)) return <LoadingBlock />;
   if (records.error || lines.error) return <ErrorNote message={errorMessage(records.error ?? lines.error)} />;
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
-  const pageRowsParents = tableParents.slice(page * 25, page * 25 + 25);
-  const parentPageCount = tableParents.length;
-  const lineOffset = Math.max(0, page * 25 - parentPageCount);
-  const remaining = Math.max(0, 25 - pageRowsParents.length);
-  const pageRowsLines = tableLines.slice(lineOffset, lineOffset + remaining);
+  const pageRows = filtered.slice(page * 25, page * 25 + 25);
 
   return (
     <div className="space-y-4">
@@ -184,50 +183,41 @@ export default function InfrastructurePage() {
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <KpiCard label="Total Amount" value={formatMoney(totalAmountMinor, currency)} icon={<Server className="size-4" />} tone="teal" />
       </section>
-      {total === 0 ? <EmptyState title={`No infrastructure costs for ${periodLabel(period)}`} body={writable ? "Add AWS, Firebase, hosting, and other platform costs, then allocate them across products." : "Allocated infrastructure shares for the selected product scope will appear here."} /> : (
+      {filtered.length === 0 ? <EmptyState title={`No infrastructure costs for ${periodLabel(period)}`} body={writable ? "Add AWS, Firebase, hosting, and other platform costs, then allocate them across products." : "Allocated infrastructure shares for the selected product scope will appear here."} /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
-          <table className="w-full min-w-[720px] text-sm">
+          <table className="w-full min-w-[860px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{(usingParents ? ["Date", "Name", "Category", "Amount", "Vendor", ""] : ["Date", "Name", "Product", "Category", "Amount", "Vendor", ""]).map((label) => <th key={label} className={label === "Amount" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
+              <tr>{["Date", "Name", "Category", "Amount", "Product", "Vendor", ""].map((label) => <th key={label || "actions"} className={label === "Amount" ? "w-[1%] px-3 py-3 text-right font-medium whitespace-nowrap" : "px-3 py-3 font-medium"}>{label}</th>)}</tr>
             </thead>
             <tbody>
-              {pageRowsParents.map((record) => (
+              {pageRows.map((record) => (
                 <tr key={record.id} className="border-b border-[#F2F4F7]">
-                  <td className="px-3 py-3">{record.transactionDate}</td>
+                  <td className="px-3 py-3 whitespace-nowrap">{record.transactionDate}</td>
                   <td className="px-3 py-3">{record.name}</td>
-                  {usingParents ? null : <td className="px-3 py-3">{record.productIds.map(productName).join(", ") || "Unallocated"}</td>}
                   <td className="px-3 py-3">{INFRA_LABEL[record.infraCategory]}</td>
                   <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
+                  <td className="px-3 py-3">
+                    <AllocationPills allocations={record.allocations} productName={productName} />
+                  </td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
                   <td className="px-3 py-3 text-right">
-                    {writable && (!productHead || ownsAssignedProducts(profile!, record.productIds)) ? (
+                    {writable && record.parent && (!productHead || ownsAssignedProducts(profile, record.parent.productIds)) ? (
                       <>
-                        <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record)}>Edit</button>
-                        <button type="button" className="text-rose-700" onClick={() => setConfirm(record)}>Remove</button>
+                        <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record.parent!)}>Edit</button>
+                        <button type="button" className="text-rose-700" onClick={() => setConfirm(record.parent)}>Remove</button>
                       </>
                     ) : null}
                   </td>
-                </tr>
-              ))}
-              {pageRowsLines.map((record) => (
-                <tr key={record.id} className="border-b border-[#F2F4F7]">
-                  <td className="px-3 py-3">{record.transactionDate}</td>
-                  <td className="px-3 py-3">{record.name}</td>
-                  <td className="px-3 py-3">{productName(record.productId)}</td>
-                  <td className="px-3 py-3">{INFRA_LABEL[record.infraCategory]}</td>
-                  <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
-                  <td className="px-3 py-3">{record.vendor || "—"}</td>
-                  <td className="px-3 py-3" />
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <Pagination page={page} pageCount={Math.max(1, Math.ceil(total / 25))} total={total} onPage={setPage} />
+      <Pagination page={page} pageCount={Math.max(1, Math.ceil(filtered.length / 25))} total={filtered.length} onPage={setPage} />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
-          <DialogHeader title={editing ? "Edit infrastructure cost" : "Add infrastructure cost"} description="Allocate a shared platform bill across products. Leave every row blank to keep it unallocated." />
+          <DialogHeader title={editing ? "Edit infrastructure cost" : "Add infrastructure cost"} description="Allocate this cost across products. Percentages must total 100%." />
           <form className="grid gap-4" onSubmit={form.handleSubmit((values) => void submit(values))}>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Name" error={form.formState.errors.name?.message}><input className={controlClass} {...form.register("name")} /></Field>
@@ -240,7 +230,7 @@ export default function InfrastructurePage() {
               <Field label="Description"><input className={controlClass} {...form.register("description")} /></Field>
               <Field label="Notes"><input className={controlClass} {...form.register("notes")} /></Field>
             </div>
-            <AllocationEditor products={selectable} amountMinor={safe(form.watch("amount"))} expenseType={productHead || rows.some((row) => row.productId) ? "shared" : "company"} method={method} onMethod={setMethod} rows={rows} onRows={setRows} revenueWeights={(summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }))} />
+            <AllocationEditor products={selectable} amountMinor={safe(form.watch("amount"))} expenseType="shared" method={method} onMethod={setMethod} rows={rows} onRows={setRows} revenueWeights={(summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }))} />
             <DialogFooter>
               <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
               <Button disabled={pending} type="submit">{pending ? "Saving…" : "Save"}</Button>
@@ -266,6 +256,98 @@ export default function InfrastructurePage() {
       setPending(false);
     }
   }
+}
+
+function buildRows(input: {
+  companyBills: boolean;
+  productHead: boolean;
+  companyLineView: boolean;
+  productId: string;
+  parents: InfrastructureCost[];
+  lines: InfrastructureLine[];
+}): InfraRow[] {
+  if (input.companyBills) {
+    return input.parents
+      .filter((record) => input.productId === "all" || record.productIds.includes(input.productId) || record.allocations.some((slice) => slice.productId === input.productId))
+      .map((record) => parentRow(record, input.productId));
+  }
+  const owned = input.productHead
+    ? input.parents.filter((record) => input.productId === "all" || record.productIds.includes(input.productId) || record.allocations.some((slice) => slice.productId === input.productId))
+    : [];
+  const ownedIds = new Set(owned.map((record) => record.id));
+  const shared = groupLines(input.lines.filter((line) => !ownedIds.has(line.infrastructureId)), input.productId, input.companyLineView && input.productId === "all");
+  return [...owned.map((record) => parentRow(record, input.productId)), ...shared];
+}
+
+function parentRow(record: InfrastructureCost, productId: string): InfraRow {
+  return {
+    id: record.id,
+    transactionDate: record.transactionDate,
+    name: record.name,
+    infraCategory: record.infraCategory,
+    amountMinor: productId === "all" ? record.amountMinor : allocatedAmount(record, productId),
+    currency: record.currency,
+    vendor: record.vendor,
+    allocations: record.allocations.map((slice) => ({ productId: slice.productId, percentBps: slice.percentBps })),
+    parent: record,
+  };
+}
+
+function allocatedAmount(record: InfrastructureCost, productId: string): number {
+  return record.allocations.find((slice) => slice.productId === productId)?.amountMinor ?? 0;
+}
+
+function groupLines(lines: InfrastructureLine[], productId: string, derivePercent: boolean): InfraRow[] {
+  const groups = new Map<string, InfrastructureLine[]>();
+  for (const line of lines) {
+    const current = groups.get(line.infrastructureId) ?? [];
+    current.push(line);
+    groups.set(line.infrastructureId, current);
+  }
+  return [...groups.entries()].map(([id, group]) => {
+    const first = group[0]!;
+    const visible = productId === "all" ? group : group.filter((line) => line.productId === productId);
+    const amountMinor = visible.reduce((sum, line) => sum + line.amountMinor, 0);
+    const basis = derivePercent ? group.reduce((sum, line) => sum + line.amountMinor, 0) : 0;
+    return {
+      id,
+      transactionDate: first.transactionDate,
+      name: first.name,
+      infraCategory: first.infraCategory,
+      amountMinor,
+      currency: first.currency,
+      vendor: first.vendor,
+      allocations: visible.map((line) => ({
+        productId: line.productId,
+        percentBps: derivePercent && basis !== 0 ? Math.round((line.amountMinor * 10_000) / basis) : undefined,
+      })),
+      parent: null,
+    };
+  });
+}
+
+function matchesSearch(record: InfraRow, search: string, productName: (id: string) => string): boolean {
+  const needle = search.toLowerCase();
+  if (!needle) return true;
+  return `${record.name} ${record.vendor} ${INFRA_LABEL[record.infraCategory]} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
+}
+
+function allocationLabel(allocations: { productId: string; percentBps?: number }[], productName: (id: string) => string): string {
+  if (allocations.length === 0) return "Not allocated";
+  return allocations.map((item) => item.percentBps != null ? `${productName(item.productId)} ${(item.percentBps / 100).toFixed(0)}%` : productName(item.productId)).join("; ");
+}
+
+function AllocationPills({ allocations, productName }: { allocations: { productId: string; percentBps?: number }[]; productName: (id: string) => string }) {
+  if (allocations.length === 0) return <span className="text-[#667085]">Not allocated</span>;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {allocations.map((item) => (
+        <span key={item.productId} className="inline-flex items-center rounded-md border border-[#E6E8EF] bg-[#F8F9FC] px-2 py-0.5 text-xs leading-5 whitespace-nowrap text-[#344054]">
+          {productName(item.productId)}{item.percentBps != null ? ` ${(item.percentBps / 100).toFixed(0)}%` : ""}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function safe(value: string): number | null {

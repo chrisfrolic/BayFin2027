@@ -1,13 +1,13 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Receipt } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
 import { EXPENSE_TEMPLATE_ROWS, expenseImportKey, parseExpenseImportRows } from "@shared/finance-import";
 import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-expenses";
-import { ALLOCATION_METHODS, COST_TYPES, CURRENCIES, EXPENSE_TYPES, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseRecord, type ExpenseType, type RecurrenceStatus } from "@shared/types";
+import { ALLOCATION_METHODS, COST_TYPES, CURRENCIES, EXPENSE_TYPES, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseLine, type ExpenseRecord, type ExpenseType, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
 import { KpiCard } from "@/components/kpi-card";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
@@ -41,6 +41,21 @@ const schema = z.object({
   recurrenceStatus: z.enum(RECURRENCE_STATUSES),
 });
 
+interface ExpenseRow {
+  id: string;
+  transactionDate: string;
+  name: string;
+  categoryId: string;
+  amountMinor: number;
+  currency: string;
+  vendor: string;
+  description: string;
+  costType?: CostType;
+  recurrenceStatus?: RecurrenceStatus | "";
+  allocations: { productId: string; percentBps?: number }[];
+  parent: ExpenseRecord | null;
+}
+
 export default function ExpensesPage() {
   const { profile } = useAuth();
   const { currency, period, productId } = useFilters();
@@ -60,11 +75,10 @@ export default function ExpensesPage() {
   const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
-  const usingParents = company && productId === "all";
-  const expenses = useQuery({ queryKey: ["expenses", currency, period], enabled: !!profile && (usingParents || productHead), queryFn: () => listExpenses(currency, period) });
+  const expenses = useQuery({ queryKey: ["expenses", currency, period], enabled: !!profile && (company || productHead), queryFn: () => listExpenses(currency, period) });
   const lines = useQuery({
     queryKey: ["expense-lines", currency, period, productId, profile?.productIds.join("|")],
-    enabled: !!profile && !usingParents,
+    enabled: !!profile && !company,
     queryFn: () => listExpenseLines(currency, period, productId === "all" ? profile?.productIds ?? [] : [productId]),
   });
   const form = useForm({ resolver: zodResolver(schema), defaultValues: { expenseType: "direct" as ExpenseType, costType: "one_time" as CostType, currency, financialPeriod: period, name: "", categoryId: "", amount: "", transactionDate: "", vendor: "", description: "", notes: "", recurrenceStartMonth: period, recurrenceEndDate: "", recurrenceStatus: "active" as RecurrenceStatus } });
@@ -76,59 +90,33 @@ export default function ExpensesPage() {
   const weights = (summary.data?.products ?? []).map((product) => ({ productId: product.productId, weight: Math.max(0, product.revenueMinor) }));
   const categoryName = (id: string) => categories.data?.find((category) => category.id === id)?.name ?? id;
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
-  const tableRows = useMemo(() => {
-    const query = search.toLowerCase();
-    if (usingParents || productHead) {
-      const parents = (expenses.data ?? []).filter((record) => record.status === "posted" && `${record.name} ${record.vendor} ${record.description}`.toLowerCase().includes(query));
-      if (!productHead) return parents;
-      const owned = new Set(parents.map((record) => record.id));
-      const shared = (lines.data ?? []).filter((record) => record.status === "posted" && !owned.has(record.expenseId) && record.name.toLowerCase().includes(query)).map((record) => ({
-        ...record,
-        allocations: [],
-        lineIds: [],
-        notes: "",
-        expenseType: "direct" as const,
-        allocationMethod: "direct" as const,
-        allocationTotalMinor: record.amountMinor,
-        productIds: record.productId ? [record.productId] : [],
-        createdBy: "",
-        createdAt: "",
-        updatedAt: "",
-        costType: normalizeCostType(record.costType),
-      }));
-      return [...parents, ...shared];
-    }
-    return (lines.data ?? []).filter((record) => record.status === "posted" && record.name.toLowerCase().includes(query)).map((record) => ({
-      ...record,
-      allocations: [],
-      lineIds: [],
-      notes: "",
-      expenseType: "direct" as const,
-      allocationMethod: "direct" as const,
-      allocationTotalMinor: record.amountMinor,
-      productIds: record.productId ? [record.productId] : [],
-      createdBy: "",
-      createdAt: "",
-      updatedAt: "",
-      costType: normalizeCostType(record.costType),
-    }));
-  }, [usingParents, expenses.data, lines.data, search]);
-  const pageCount = Math.max(1, Math.ceil(tableRows.length / 25));
-  const visible = tableRows.slice(page * 25, page * 25 + 25);
-  const totalAmountMinor = usingParents
-    ? (expenses.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0)
-    : (lines.data ?? []).filter((record) => record.status === "posted").reduce((sum, record) => sum + record.amountMinor, 0);
-  const exportRows = tableRows.map((record) => ({
+  const postedParents = (expenses.data ?? []).filter((record) => record.status === "posted");
+  const postedLines = (lines.data ?? []).filter((record) => record.status === "posted");
+  const tableRows = useMemo(
+    () => buildRows({ company, productHead, productId, parents: postedParents, lines: postedLines }),
+    [company, productHead, productId, expenses.data, lines.data],
+  );
+  const filtered = tableRows.filter((record) => matchesSearch(record, search, categoryName, productName));
+  const pageCount = Math.max(1, Math.ceil(filtered.length / 25));
+  const visible = filtered.slice(page * 25, page * 25 + 25);
+  const totalAmountMinor = company && productId === "all"
+    ? postedParents.reduce((sum, record) => sum + record.amountMinor, 0)
+    : company
+      ? postedParents.reduce((sum, record) => sum + allocatedAmount(record, productId), 0)
+      : postedLines.reduce((sum, record) => sum + record.amountMinor, 0);
+  const exportRows = filtered.map((record) => ({
     Date: record.transactionDate,
     Name: record.name,
     Category: categoryName(record.categoryId),
     Amount: majorUnits(record.amountMinor),
     Currency: record.currency,
-    Product: "productId" in record && record.productId ? productName(record.productId) : "productIds" in record ? record.productIds.map(productName).join(", ") : "",
+    Product: allocationLabel(record.allocations, productName),
     Vendor: record.vendor,
     "Cost Type": COST_TYPE_LABEL[normalizeCostType(record.costType)],
     Description: record.description,
   }));
+
+  useEffect(() => { setPage(0); }, [productId, period, currency, search]);
 
   function start(record?: ExpenseRecord) {
     setEditing(record ?? null);
@@ -165,6 +153,10 @@ export default function ExpensesPage() {
       amountMinor = parseMoneyToMinor(values.amount);
       if (amountMinor === 0) throw new Error("Amount cannot be zero.");
       const allocations = rowsToAllocation({ amountMinor, expenseType: values.expenseType, method: values.expenseType === "direct" ? "direct" : method, rows, revenueWeights: weights });
+      if (values.expenseType !== "company" && allocations.length === 0) throw new Error("Allocate this expense across products. Percentages must total 100%.");
+      if (values.expenseType === "shared" && allocations.reduce((sum, slice) => sum + slice.percentBps, 0) !== 10_000) {
+        throw new Error("Allocations must equal 100%.");
+      }
       if (productHead && !ownsAssignedProducts(profile, allocations.map((slice) => slice.productId))) {
         throw new Error("Product Heads can add expenses only for assigned products.");
       }
@@ -291,9 +283,9 @@ export default function ExpensesPage() {
   }
 
   if (!profile) return null;
-  if ((usingParents || productHead ? expenses.isLoading || (productHead && lines.isLoading) : lines.isLoading)) return <LoadingBlock label="Loading expenses…" />;
+  if ((company || productHead ? expenses.isLoading || (productHead && lines.isLoading) : lines.isLoading)) return <LoadingBlock label="Loading expenses…" />;
   if (expenses.error || lines.error) return <ErrorNote message={errorMessage(expenses.error ?? lines.error)} />;
-  if (!usingParents && !productHead && (profile.productIds.length === 0) && productId === "all") {
+  if (!company && !productHead && (profile.productIds.length === 0) && productId === "all") {
     return <EmptyState title="No assigned products" body="Expenses appear here after products are assigned to this account." />;
   }
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
@@ -306,7 +298,6 @@ export default function ExpensesPage() {
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-expenses-${period}.csv`, exportRows)}>Export CSV</Button>
         <Button variant="secondary" onClick={() => void exportExcel(`bayiq-expenses-${period}.xlsx`, exportRows, "Expenses")}>Export Excel</Button>
         {writable ? <Button onClick={() => start()}>Add expense</Button> : <span className="text-sm text-[#667085]">Read only</span>}
-        {writable && !usingParents && !productHead ? <span className="text-sm text-[#667085]">Choose All products to edit shared expenses.</span> : null}
       </div>
       {writable ? (
         <FinanceImportCard
@@ -315,7 +306,7 @@ export default function ExpensesPage() {
           templateName="bayiq-expense-import-template.xlsx"
           templateRows={EXPENSE_TEMPLATE_ROWS}
           previewColumns={["Date", "Name", "Category", "Amount", "Currency", "Product"]}
-          previewRows={parsedImport.records.map((row) => [row.transactionDate, row.name, categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, row.allocations.map((slice) => productName(slice.productId)).join(", ") || "Company"])}
+          previewRows={parsedImport.records.map((row) => [row.transactionDate, row.name, categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, allocationLabel(row.allocations, productName)])}
           errors={parsedImport.errors}
           pending={pending}
           onRows={(rows) => { setImportRows(rows); setImportSummary(""); }}
@@ -339,18 +330,18 @@ export default function ExpensesPage() {
                   <td className="px-3 py-3">{record.name}</td>
                   <td className="px-3 py-3">{categoryName(record.categoryId)}</td>
                   <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
-                  <td className="px-3 py-3">{(record.productIds ?? []).length > 0 ? record.productIds.map(productName).join(", ") : "Unallocated"}</td>
+                  <td className="px-3 py-3"><AllocationPills allocations={record.allocations} productName={productName} /></td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
-                  <td className="px-3 py-3">{COST_TYPE_LABEL[normalizeCostType(record.costType)]}{normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && record.recurrenceStatus ? ` · ${RECURRENCE_STATUS_LABEL[normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") || "active"]}` : ""}</td>
+                  <td className="px-3 py-3">{COST_TYPE_LABEL[normalizeCostType(record.costType)]}{normalizeCostType(record.costType) === "recurring" && record.recurrenceStatus ? ` · ${RECURRENCE_STATUS_LABEL[normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") || "active"]}` : ""}</td>
                   <td className="px-3 py-3 text-right">
-                    {writable && (usingParents || productHead) && "lineIds" in record && (record.lineIds ?? []).length > 0 ? (
+                    {writable && record.parent && (record.parent.lineIds ?? []).length > 0 && (!productHead || ownsAssignedProducts(profile, record.parent.productIds)) ? (
                       <>
-                        <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record as ExpenseRecord)}>Edit</button>
-                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") === "active" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "paused")}>Pause</button> : null}
-                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") === "paused" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "active")}>Resume</button> : null}
-                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") === "stopped" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "active")}>Reactivate</button> : null}
-                        {normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") !== "stopped" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record as ExpenseRecord, "stopped")}>Stop</button> : null}
-                        <button type="button" className="text-rose-700" onClick={() => setConfirm(record as ExpenseRecord)}>Remove</button>
+                        <button type="button" className="mr-3 text-[#6D28D9]" onClick={() => start(record.parent!)}>Edit</button>
+                        {normalizeCostType(record.parent.costType) === "recurring" && normalizeRecurrenceStatus(record.parent.recurrenceStatus, "recurring") === "active" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record.parent!, "paused")}>Pause</button> : null}
+                        {normalizeCostType(record.parent.costType) === "recurring" && normalizeRecurrenceStatus(record.parent.recurrenceStatus, "recurring") === "paused" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record.parent!, "active")}>Resume</button> : null}
+                        {normalizeCostType(record.parent.costType) === "recurring" && normalizeRecurrenceStatus(record.parent.recurrenceStatus, "recurring") === "stopped" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record.parent!, "active")}>Reactivate</button> : null}
+                        {normalizeCostType(record.parent.costType) === "recurring" && normalizeRecurrenceStatus(record.parent.recurrenceStatus, "recurring") !== "stopped" ? <button type="button" className="mr-3 text-[#344054]" onClick={() => void changeRecurrence(record.parent!, "stopped")}>Stop</button> : null}
+                        <button type="button" className="text-rose-700" onClick={() => setConfirm(record.parent)}>Remove</button>
                       </>
                     ) : null}
                   </td>
@@ -360,10 +351,10 @@ export default function ExpensesPage() {
           </table>
         </div>
       )}
-      <Pagination page={Math.min(page, pageCount - 1)} pageCount={pageCount} total={tableRows.length} onPage={setPage} />
+      <Pagination page={Math.min(page, pageCount - 1)} pageCount={pageCount} total={filtered.length} onPage={setPage} />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
-          <DialogHeader title={editing ? "Edit expense" : "Add expense"} description="Shared costs are stored once and split across products so they are not counted twice." />
+          <DialogHeader title={editing ? "Edit expense" : "Add expense"} description="Shared costs are stored once and split across products so they are not counted twice. Allocation percentages must total 100%." />
           <form className="grid gap-4" onSubmit={form.handleSubmit((values) => void submit(values))}>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Expense name" error={form.formState.errors.name?.message}><input className={controlClass} {...form.register("name")} /></Field>
@@ -406,6 +397,97 @@ export default function ExpensesPage() {
         </DialogContent>
       </Dialog>
       <ConfirmDialog open={!!confirm} onOpenChange={(next) => { if (!next) setConfirm(null); }} title="Remove this expense?" description="The record stays in history and drops out of active totals. Product allocations are removed with it." confirmLabel="Remove" destructive pending={pending} onConfirm={() => void remove()} />
+    </div>
+  );
+}
+
+function buildRows(input: {
+  company: boolean;
+  productHead: boolean;
+  productId: string;
+  parents: ExpenseRecord[];
+  lines: ExpenseLine[];
+}): ExpenseRow[] {
+  if (input.company) {
+    return input.parents
+      .filter((record) => input.productId === "all" || record.productIds.includes(input.productId) || record.allocations.some((slice) => slice.productId === input.productId))
+      .map((record) => parentRow(record, input.productId));
+  }
+  const owned = input.productHead
+    ? input.parents.filter((record) => input.productId === "all" || record.productIds.includes(input.productId) || record.allocations.some((slice) => slice.productId === input.productId))
+    : [];
+  const ownedIds = new Set(owned.map((record) => record.id));
+  const shared = groupLines(input.lines.filter((line) => !ownedIds.has(line.expenseId)), input.productId);
+  return [...owned.map((record) => parentRow(record, input.productId)), ...shared];
+}
+
+function parentRow(record: ExpenseRecord, productId: string): ExpenseRow {
+  return {
+    id: record.id,
+    transactionDate: record.transactionDate,
+    name: record.name,
+    categoryId: record.categoryId,
+    amountMinor: productId === "all" ? record.amountMinor : allocatedAmount(record, productId),
+    currency: record.currency,
+    vendor: record.vendor,
+    description: record.description,
+    costType: record.costType,
+    recurrenceStatus: record.recurrenceStatus,
+    allocations: record.allocations.map((slice) => ({ productId: slice.productId, percentBps: slice.percentBps })),
+    parent: record,
+  };
+}
+
+function allocatedAmount(record: ExpenseRecord, productId: string): number {
+  return record.allocations.find((slice) => slice.productId === productId)?.amountMinor ?? 0;
+}
+
+function groupLines(lines: ExpenseLine[], productId: string): ExpenseRow[] {
+  const groups = new Map<string, ExpenseLine[]>();
+  for (const line of lines) {
+    const current = groups.get(line.expenseId) ?? [];
+    current.push(line);
+    groups.set(line.expenseId, current);
+  }
+  return [...groups.entries()].map(([id, group]) => {
+    const first = group[0]!;
+    const visible = productId === "all" ? group : group.filter((line) => line.productId === productId);
+    return {
+      id,
+      transactionDate: first.transactionDate,
+      name: first.name,
+      categoryId: first.categoryId,
+      amountMinor: visible.reduce((sum, line) => sum + line.amountMinor, 0),
+      currency: first.currency,
+      vendor: first.vendor,
+      description: first.description,
+      costType: first.costType,
+      allocations: visible.map((line) => ({ productId: line.productId })),
+      parent: null,
+    };
+  });
+}
+
+function matchesSearch(record: ExpenseRow, search: string, categoryName: (id: string) => string, productName: (id: string) => string): boolean {
+  const needle = search.toLowerCase();
+  if (!needle) return true;
+  return `${record.name} ${record.vendor} ${record.description} ${categoryName(record.categoryId)} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
+}
+
+function allocationLabel(allocations: { productId: string; percentBps?: number }[], productName: (id: string) => string): string {
+  if (allocations.length === 0) return "Not allocated";
+  return allocations.map((item) => item.percentBps != null ? `${productName(item.productId)} ${(item.percentBps / 100).toFixed(0)}%` : productName(item.productId)).join("; ");
+}
+
+function AllocationPills({ allocations, productName }: { allocations: { productId: string; percentBps?: number }[]; productName: (id: string) => string }) {
+  if (allocations.length === 0) return <span className="text-[#667085]">Not allocated</span>;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {allocations.map((item) => (
+        <span key={item.productId} className="inline-flex items-center rounded-md border border-[#E6E8EF] bg-[#F8F9FC] px-2 py-0.5 text-xs leading-5 whitespace-nowrap text-[#344054]">
+          {productName(item.productId)}{item.percentBps != null ? ` ${(item.percentBps / 100).toFixed(0)}%` : ""}
+        </span>
+      ))}
     </div>
   );
 }
