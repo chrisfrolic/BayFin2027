@@ -174,3 +174,41 @@ textarea {
     margin-inline: 0;
   }
 }
+
+.kpi-tooltip {
+  z-index: 40;
+  max-width: min(18.5rem, calc(100vw - 1.5rem));
+  border: 1px solid #e6e8ef;
+  border-radius: 10px;
+  background: #fff;
+  padding: 0.65rem 0.75rem;
+  color: #344054;
+  font-size: 0.75rem;
+  line-height: 1.15rem;
+  box-shadow: 0 8px 20px rgba(16, 24, 40, 0.08);
+}
+
+.kpi-tooltip p {
+  margin: 0;
+}
+
+.kpi-info {
+  display: inline-grid;
+  place-items: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  flex-shrink: 0;
+  border-radius: 999px;
+  color: #98a2b3;
+}
+
+.kpi-info:hover,
+.kpi-info[data-state="open"] {
+  color: #6d28d9;
+  background: #f5f3ff;
+}
+
+.kpi-info:focus-visible {
+  outline: 2px solid #6d28d9;
+  outline-offset: 2px;
+}

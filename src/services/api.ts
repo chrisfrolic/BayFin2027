@@ -14,7 +14,7 @@ import {
 import { commonEmployeeGroupName, commonEmployeeTeamId, compareEmployeeCostNames } from "@shared/employee-costs";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeCostType, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, planRecurringFutureUpdate, recurringOccurrenceId, seriesFromExpense, seriesTemplateFromExpense } from "@shared/recurring-expenses";
 import { prepareAllocation, summaryDocId } from "@shared/finance";
-import { normalizeRole, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type RevenueRecord, type UserProfile } from "@shared/types";
+import { normalizeRole, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type Product, type ProductFigures, type RevenueRecord, type UserProfile } from "@shared/types";
 import { httpsCallable } from "firebase/functions";
 import { auth, database, functions } from "@/lib/firebase";
 import { currentPeriod } from "@shared/periods";
@@ -77,13 +77,13 @@ export async function setProductArchived(product: Product, archived: boolean): P
   await updateDoc(doc(database(), "products", product.id), { archived, updatedAt: new Date().toISOString() });
 }
 
-export async function listCategories(kind: "revenue_categories" | "expense_categories"): Promise<Category[]> {
+export async function listCategories(kind: "revenue_categories" | "expense_categories" | "marketing_categories"): Promise<Category[]> {
   const items = await readFiltered<Category>(kind, []);
   return items.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
 }
 
 export async function saveCategory(
-  kind: "revenue_categories" | "expense_categories",
+  kind: "revenue_categories" | "expense_categories" | "marketing_categories",
   input: { id?: string; name: string; sortOrder: number; active: boolean },
 ): Promise<void> {
   await requireAdminProfile();
@@ -1057,10 +1057,22 @@ export async function carryForwardAllocations(currency: string, from: string, to
   return created;
 }
 
+function withMarketingTotals(summary: FinancialSummary): FinancialSummary {
+  const products = (summary.products ?? []).map((product) => ({
+    ...product,
+    marketingCostMinor: product.marketingCostMinor ?? 0,
+  })) as ProductFigures[];
+  return {
+    ...summary,
+    marketingCostMinor: summary.marketingCostMinor ?? 0,
+    products,
+  };
+}
+
 export async function getSummary(currency: string, period: string, productId: string | null): Promise<FinancialSummary | null> {
   const snap = await getDoc(doc(database(), "financial_summaries", summaryDocId(currency, period, productId)));
   if (!snap.exists()) return null;
-  return { id: snap.id, ...(snap.data() as Omit<FinancialSummary, "id">) };
+  return withMarketingTotals({ id: snap.id, ...(snap.data() as Omit<FinancialSummary, "id">) });
 }
 
 export async function recomputePeriod(currency: string, period: string): Promise<FinancialSummary> {
@@ -1074,6 +1086,7 @@ export async function recomputePeriod(currency: string, period: string): Promise
       expenseMinor: 0,
       employeeCostMinor: 0,
       infrastructureCostMinor: 0,
+      marketingCostMinor: 0,
       otherExpenseMinor: 0,
       unallocatedExpenseMinor: 0,
       netContributionMinor: 0,
@@ -1108,6 +1121,7 @@ export async function recomputePeriod(currency: string, period: string): Promise
     expenseMinor: 0,
     employeeCostMinor: 0,
     infrastructureCostMinor: 0,
+    marketingCostMinor: 0,
     otherExpenseMinor: 0,
     unallocatedExpenseMinor: 0,
     netContributionMinor: 0,
@@ -1140,6 +1154,8 @@ export async function deleteIllustrativeData(): Promise<number> {
     "revenue",
     "expenses",
     "expense_lines",
+    "marketing_costs",
+    "marketing_cost_lines",
     "employees",
     "employee_allocations",
     "employee_cost_lines",

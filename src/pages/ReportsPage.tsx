@@ -8,16 +8,25 @@ import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
-import { categoryLabel } from "@/lib/labels";
+import { categoryLabel, COST_TYPE_LABEL, MARKETING_CHANNEL_LABEL } from "@/lib/labels";
 import { canAccessOperationsModules, canViewCommonHeadcount, canViewCompanyInfrastructure, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
+import { listMarketingCategories, listMarketingCostLines, listMarketingCosts } from "@/services/marketing";
+import { normalizeCostType } from "@shared/recurring-expenses";
 
 const REPORTS = [
   ["company", "Company financial summary"],
   ["product", "Product financial summary"],
   ["revenue", "Monthly revenue"],
   ["expenses", "Monthly expenses"],
+  ["marketing", "Monthly marketing expenditure"],
+  ["marketing-categories", "Category-wise marketing expenditure"],
+  ["marketing-products", "Product-wise marketing expenditure"],
+  ["marketing-vendors", "Vendor-wise marketing expenditure"],
+  ["marketing-channels", "Channel-wise marketing expenditure"],
+  ["marketing-recurring", "Recurring marketing expenditure"],
+  ["marketing-onetime", "One-time marketing expenditure"],
   ["employees", "Employee cost"],
   ["infrastructure", "Infrastructure cost"],
   ["contribution", "Product contribution"],
@@ -33,12 +42,14 @@ export default function ReportsPage() {
   const [categoryId, setCategoryId] = useState("all");
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
+  const marketingCategories = useQuery({ queryKey: ["categories", "marketing"], queryFn: listMarketingCategories });
   const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
+  const marketingNames = useMemo(() => new Map((marketingCategories.data ?? []).map((category) => [category.id, category.name])), [marketingCategories.data]);
   const productName = (id: string) => products.data?.find((item) => item.id === id)?.name ?? id;
   const company = profile ? hasCompanyAccess(profile) : false;
   const periods = useMemo(() => (start <= end ? periodsBetween(start, end) : [end]), [start, end]);
   const data = useQuery({
-    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id],
+    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id, marketingCategories.data?.length ?? 0],
     enabled: !!profile,
     queryFn: async (): Promise<Record<string, string>[]> => {
       if (!profile) return [];
@@ -72,6 +83,7 @@ export default function ReportsPage() {
             Margin: formatBps(figure.marginBps),
             "Employee cost": majorUnits(figure.employeeCostMinor),
             Infrastructure: majorUnits(figure.infrastructureCostMinor),
+            Marketing: majorUnits(figure.marketingCostMinor ?? 0),
             Currency: currency,
           }));
         });
@@ -110,6 +122,102 @@ export default function ReportsPage() {
           Period: record.financialPeriod,
           Name: record.name,
           Category: record.infraCategory,
+          Amount: majorUnits(record.amountMinor),
+          Currency: record.currency,
+          Products: productName(record.productId),
+        }));
+      }
+      if (report.startsWith("marketing")) {
+        const loadParents = company && productId === "all";
+        const ids = productId === "all" ? profile.productIds : [productId];
+        if (loadParents) {
+          const groups = await Promise.all(periods.map((item) => listMarketingCosts(currency, item)));
+          const posted = groups.flat().filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId)) && (categoryId === "all" || record.categoryId === categoryId));
+          if (report === "marketing-categories") {
+            const totals = new Map<string, number>();
+            for (const record of posted) totals.set(`${record.financialPeriod}|${record.categoryId}`, (totals.get(`${record.financialPeriod}|${record.categoryId}`) ?? 0) + record.amountMinor);
+            return [...totals.entries()].map(([key, amount]) => {
+              const [itemPeriod, itemCategory] = key.split("|");
+              return { Period: periodLabel(itemPeriod), Category: marketingNames.get(itemCategory) ?? itemCategory, Amount: majorUnits(amount), Currency: currency };
+            });
+          }
+          if (report === "marketing-products") {
+            return posted.flatMap((record) => record.allocations.filter((slice) => productId === "all" || slice.productId === productId).map((slice) => ({
+              Period: record.financialPeriod,
+              Product: productName(slice.productId),
+              Name: record.name,
+              Amount: majorUnits(slice.amountMinor),
+              Currency: record.currency,
+            })));
+          }
+          if (report === "marketing-vendors") {
+            const totals = new Map<string, number>();
+            for (const record of posted) totals.set(`${record.financialPeriod}|${record.vendor || "Unspecified"}`, (totals.get(`${record.financialPeriod}|${record.vendor || "Unspecified"}`) ?? 0) + record.amountMinor);
+            return [...totals.entries()].map(([key, amount]) => {
+              const [itemPeriod, vendor] = key.split("|");
+              return { Period: periodLabel(itemPeriod), Vendor: vendor, Amount: majorUnits(amount), Currency: currency };
+            });
+          }
+          if (report === "marketing-channels") {
+            const totals = new Map<string, number>();
+            for (const record of posted) totals.set(`${record.financialPeriod}|${record.channel}`, (totals.get(`${record.financialPeriod}|${record.channel}`) ?? 0) + record.amountMinor);
+            return [...totals.entries()].map(([key, amount]) => {
+              const [itemPeriod, channel] = key.split("|");
+              return { Period: periodLabel(itemPeriod), Channel: MARKETING_CHANNEL_LABEL[channel as keyof typeof MARKETING_CHANNEL_LABEL] ?? channel, Amount: majorUnits(amount), Currency: currency };
+            });
+          }
+          const filtered = posted.filter((record) => report === "marketing-recurring" ? normalizeCostType(record.costType) === "recurring" : report === "marketing-onetime" ? normalizeCostType(record.costType) === "one_time" : true);
+          return filtered.map((record) => ({
+            Date: record.transactionDate,
+            Period: record.financialPeriod,
+            Name: record.name,
+            Category: marketingNames.get(record.categoryId) ?? record.categoryId,
+            Channel: MARKETING_CHANNEL_LABEL[record.channel],
+            Vendor: record.vendor,
+            "Cost Type": COST_TYPE_LABEL[normalizeCostType(record.costType)],
+            Amount: majorUnits(record.amountMinor),
+            Currency: record.currency,
+            Products: record.productIds.map(productName).join(", "),
+          }));
+        }
+        const groups = await Promise.all(periods.map((item) => listMarketingCostLines(currency, item, ids)));
+        const posted = groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId));
+        if (report === "marketing-categories") {
+          const totals = new Map<string, number>();
+          for (const record of posted) totals.set(`${record.financialPeriod}|${record.categoryId}`, (totals.get(`${record.financialPeriod}|${record.categoryId}`) ?? 0) + record.amountMinor);
+          return [...totals.entries()].map(([key, amount]) => {
+            const [itemPeriod, itemCategory] = key.split("|");
+            return { Period: periodLabel(itemPeriod), Category: marketingNames.get(itemCategory) ?? itemCategory, Amount: majorUnits(amount), Currency: currency };
+          });
+        }
+        if (report === "marketing-products") {
+          return posted.map((record) => ({ Period: record.financialPeriod, Product: productName(record.productId), Name: record.name, Amount: majorUnits(record.amountMinor), Currency: record.currency }));
+        }
+        if (report === "marketing-vendors") {
+          const totals = new Map<string, number>();
+          for (const record of posted) totals.set(`${record.financialPeriod}|${record.vendor || "Unspecified"}`, (totals.get(`${record.financialPeriod}|${record.vendor || "Unspecified"}`) ?? 0) + record.amountMinor);
+          return [...totals.entries()].map(([key, amount]) => {
+            const [itemPeriod, vendor] = key.split("|");
+            return { Period: periodLabel(itemPeriod), Vendor: vendor, Amount: majorUnits(amount), Currency: currency };
+          });
+        }
+        if (report === "marketing-channels") {
+          const totals = new Map<string, number>();
+          for (const record of posted) totals.set(`${record.financialPeriod}|${record.channel}`, (totals.get(`${record.financialPeriod}|${record.channel}`) ?? 0) + record.amountMinor);
+          return [...totals.entries()].map(([key, amount]) => {
+            const [itemPeriod, channel] = key.split("|");
+            return { Period: periodLabel(itemPeriod), Channel: MARKETING_CHANNEL_LABEL[channel as keyof typeof MARKETING_CHANNEL_LABEL] ?? channel, Amount: majorUnits(amount), Currency: currency };
+          });
+        }
+        const filtered = posted.filter((record) => report === "marketing-recurring" ? normalizeCostType(record.costType) === "recurring" : report === "marketing-onetime" ? normalizeCostType(record.costType) === "one_time" : true);
+        return filtered.map((record) => ({
+          Date: record.transactionDate,
+          Period: record.financialPeriod,
+          Name: record.name,
+          Category: marketingNames.get(record.categoryId) ?? record.categoryId,
+          Channel: MARKETING_CHANNEL_LABEL[record.channel],
+          Vendor: record.vendor,
+          "Cost Type": COST_TYPE_LABEL[normalizeCostType(record.costType)],
           Amount: majorUnits(record.amountMinor),
           Currency: record.currency,
           Products: productName(record.productId),
@@ -205,7 +313,7 @@ export default function ReportsPage() {
         <label className="text-sm font-medium">Category
           <select className={`${controlClass} mt-1`} value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
             <option value="all">All categories</option>
-            {(categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+            {(report.startsWith("marketing") ? marketingCategories.data ?? [] : categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
           </select>
         </label>
       </div>

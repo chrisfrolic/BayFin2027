@@ -11,6 +11,7 @@ import { ROLE_LABEL } from "@/lib/labels";
 import { canManageAccess } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { deleteIllustrativeData, getSettings, listCategories, listProducts, listUsers, saveCategory, saveSettings, updateUserAccess } from "@/services/api";
+import { listMarketingCategories, saveMarketingCategory } from "@/services/marketing";
 
 export default function SettingsPage() {
   const { profile } = useAuth();
@@ -18,6 +19,7 @@ export default function SettingsPage() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const expenseCategories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
   const revenueCategories = useQuery({ queryKey: ["categories", "revenue"], queryFn: () => listCategories("revenue_categories") });
+  const marketingCategories = useQuery({ queryKey: ["categories", "marketing"], queryFn: listMarketingCategories });
   const users = useQuery({ queryKey: ["users"], queryFn: listUsers, enabled: profile?.role === "admin" });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const [pending, setPending] = useState(false);
@@ -77,6 +79,7 @@ export default function SettingsPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <CategoryCard title="Revenue categories" categories={revenueCategories.data ?? []} onAdd={(name) => void addCategory("revenue_categories", name)} onToggle={(category) => void saveCategory("revenue_categories", { ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
         <CategoryCard title="Expense categories" categories={expenseCategories.data ?? []} onAdd={(name) => void addCategory("expense_categories", name)} onToggle={(category) => void saveCategory("expense_categories", { ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
+        <CategoryCard title="Marketing categories" categories={marketingCategories.data ?? []} onAdd={(name) => { if (!name.trim()) return; void saveMarketingCategory({ name, sortOrder: 100, active: true }).then(() => client.invalidateQueries({ queryKey: ["categories"] })).then(() => toast.success("Category added")).catch((error: unknown) => toast.error(errorMessage(error))); }} onToggle={(category) => void saveMarketingCategory({ ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
       </div>
       <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
         <h2 className="font-semibold">Access</h2>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { expenseImportKey, parseExpenseImportRows, parseRevenueImportRows, revenueImportKey } from "./finance-import";
+import { expenseImportKey, parseExpenseImportRows, parseMarketingImportRows, parseRevenueImportRows, revenueImportKey } from "./finance-import";
+import { defaultMarketingCategories } from "./marketing";
 import type { Category, Product } from "./types";
 
 const stamp = "2026-12-16T00:00:00.000Z";
@@ -73,5 +74,16 @@ describe("revenue and expense import", () => {
       .toBe(revenueImportKey({ productId: "engage", categoryId: "subs", transactionDate: "2026-12-05", amountMinor: 120000, currency: "USD", description: "Sale", referenceNumber: "A1", status: "posted" }));
     expect(expenseImportKey({ name: "Tools", categoryId: "software", transactionDate: "2026-12-08", amountMinor: 25000, currency: "USD", vendor: "Acme", productIds: ["rewards", "engage"], status: "posted" }))
       .toBe(expenseImportKey({ name: "Tools", categoryId: "software", transactionDate: "2026-12-08", amountMinor: 25000, currency: "USD", vendor: "Acme", productIds: ["engage", "rewards"], status: "posted" }));
+  });
+
+  it("imports direct and shared marketing costs", () => {
+    const parsed = parseMarketingImportRows([
+      { Date: "2026-12-08", Product: "BayEngage", "Marketing Category": "Google Ads", Channel: "Google", Campaign: "Search", Amount: "2500", Currency: "USD", Vendor: "Google" },
+      { Date: "2026-12-09", Allocations: "BayEngage 50%; BayRewards 50%", "Marketing Category": "SEO", Channel: "Organic Search", Description: "Shared SEO", Amount: "1000", Currency: "USD", "Cost Type": "Recurring" },
+    ], products, defaultMarketingCategories(), filters);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.records[0]).toMatchObject({ expenseType: "direct", channel: "google", campaignName: "Search", amountMinor: 250_000 });
+    expect(parsed.records[1]?.allocations.map((slice) => slice.amountMinor)).toEqual([50_000, 50_000]);
+    expect(parsed.records[1]?.costType).toBe("recurring");
   });
 });

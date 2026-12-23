@@ -1,9 +1,5 @@
+import { loadExcelJS } from "./exceljs";
 import { download, sanitizeRows } from "./export";
-
-async function loadExcelJS() {
-  const module = await import("exceljs");
-  return module.default ?? module;
-}
 
 export async function exportExcelWorkbook(filename: string, rows: Record<string, string | number>[], sheetName = "Report") {
   const ExcelJS = await loadExcelJS();

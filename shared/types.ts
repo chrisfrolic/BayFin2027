@@ -46,6 +46,12 @@ export type CurrencyCode = (typeof CURRENCIES)[number];
 export const INFRA_CATEGORIES = ["aws", "firebase", "hosting", "monitoring", "email", "other"] as const;
 export type InfraCategory = (typeof INFRA_CATEGORIES)[number];
 
+export const MARKETING_CHANNELS = ["google", "facebook", "instagram", "linkedin", "youtube", "email", "organic_search", "affiliate", "influencer", "events", "other"] as const;
+export type MarketingChannel = (typeof MARKETING_CHANNELS)[number];
+
+export const MARKETING_EXPENSE_TYPES = ["direct", "shared", "company"] as const;
+export type MarketingExpenseType = (typeof MARKETING_EXPENSE_TYPES)[number];
+
 export const EMPLOYMENT_STATUSES = ["active", "inactive"] as const;
 export type EmploymentStatus = (typeof EMPLOYMENT_STATUSES)[number];
 
@@ -138,6 +144,17 @@ export interface ExpenseLine {
   illustrative: boolean;
   status: RecordStatus;
   costType?: CostType;
+}
+
+export interface MarketingCostRecord extends ExpenseRecord {
+  channel: MarketingChannel;
+  campaignName: string;
+}
+
+export interface MarketingCostLine extends ExpenseLine {
+  marketingCostId: string;
+  channel: MarketingChannel;
+  campaignName: string;
 }
 
 export interface Employee {
@@ -294,6 +311,7 @@ export interface ProductFigures {
   expenseMinor: number;
   employeeCostMinor: number;
   infrastructureCostMinor: number;
+  marketingCostMinor: number;
   otherExpenseMinor: number;
   netContributionMinor: number;
   marginBps: number | null;
@@ -313,6 +331,7 @@ export interface FinancialSummary {
   expenseMinor: number;
   employeeCostMinor: number;
   infrastructureCostMinor: number;
+  marketingCostMinor: number;
   otherExpenseMinor: number;
   unallocatedExpenseMinor: number;
   netContributionMinor: number;

@@ -14,7 +14,9 @@ rules_version = '2';
 // common_employee_costs/{id}: teamId, financialPeriod, currency, name, headcount, unitCostMinor, monthlyCostMinor, allocations, allocationTotalMinor, productIds, illustrative, createdAt, updatedAt, createdBy
 // infrastructure_costs/{id}: name, infraCategory, amountMinor, currency, transactionDate, financialPeriod, vendor, description, allocationMethod, allocations, allocationTotalMinor, productIds, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status
 // infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor (this product's allocated share), totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
-// expense_categories/{id} and revenue_categories/{id}: name, slug, sortOrder, active, createdAt
+// marketing_costs/{id}: expense fields plus channel, campaignName
+// marketing_cost_lines/{id}: product share of a marketing cost
+// expense_categories/{id}, revenue_categories/{id}, and marketing_categories/{id}: name, slug, sortOrder, active, createdAt
 // financial_summaries/{id}: calculated totals for one currency and month, scope company or product
 // settings/app: companyName, defaultCurrency, financialYearStartMonth, sampleData, optional closedThroughPeriod
 service cloud.firestore {
@@ -477,7 +479,92 @@ service cloud.firestore {
         && request.resource.data.reconciliationWarnings.size() <= 40
         && request.resource.data.illustrative is bool
         && text("updatedAt", 20, 40)
-        && request.resource.data.keys().hasOnly(["revenueMinor", "expenseMinor", "employeeCostMinor", "infrastructureCostMinor", "otherExpenseMinor", "unallocatedExpenseMinor", "netContributionMinor", "marginBps", "expenseRatioBps", "activeProductCount", "employeeCount", "activeEmployeeCount", "totalEmployeeCostMinor", "allocatedEmployeeCostMinor", "unallocatedEmployeeCostMinor", "allocationCompletionBps", "infraByCategory", "expenseByCategory", "products", "reconciliationWarnings", "currency", "financialPeriod", "scope", "productId", "illustrative", "updatedAt"]);
+        && (!request.resource.data.keys().hasAny(["marketingCostMinor"]) || request.resource.data.marketingCostMinor is int)
+        && request.resource.data.keys().hasOnly(["revenueMinor", "expenseMinor", "employeeCostMinor", "infrastructureCostMinor", "marketingCostMinor", "otherExpenseMinor", "unallocatedExpenseMinor", "netContributionMinor", "marginBps", "expenseRatioBps", "activeProductCount", "employeeCount", "activeEmployeeCount", "totalEmployeeCostMinor", "allocatedEmployeeCostMinor", "unallocatedEmployeeCostMinor", "allocationCompletionBps", "infraByCategory", "expenseByCategory", "products", "reconciliationWarnings", "currency", "financialPeriod", "scope", "productId", "illustrative", "updatedAt"]);
+    }
+    function validMarketingCost() {
+      let data = request.resource.data;
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() <= 80
+        && data.amountMinor is int && data.amountMinor != 0 && data.amountMinor >= -1000000000000 && data.amountMinor <= 1000000000000
+        && data.currency is string && data.currency.matches("^[A-Z]{3}$")
+        && data.transactionDate is string && data.transactionDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
+        && data.vendor is string && data.vendor.size() <= 120
+        && (data.productId == null || (data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128))
+        && data.productIds is list && data.productIds.size() <= 80
+        && data.description is string && data.description.size() <= 500
+        && data.expenseType in ["direct", "shared", "company"]
+        && data.allocationMethod in ["direct", "percentage", "equal", "revenue", "manual"]
+        && data.allocations is list && data.allocations.size() <= 80
+        && data.allocationTotalMinor is int
+        && (
+          (data.amountMinor > 0 && data.allocationTotalMinor >= 0 && data.allocationTotalMinor <= data.amountMinor)
+          || (data.amountMinor < 0 && data.allocationTotalMinor <= 0 && data.allocationTotalMinor >= data.amountMinor)
+        )
+        && data.lineIds is list && data.lineIds.size() <= 80
+        && data.notes is string && data.notes.size() <= 500
+        && data.illustrative is bool
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() < 129
+        && data.createdAt is string && data.updatedAt is string
+        && data.status in ["posted", "void"]
+        && data.channel in ["google", "facebook", "instagram", "linkedin", "youtube", "email", "organic_search", "affiliate", "influencer", "events", "other"]
+        && data.campaignName is string && data.campaignName.size() <= 120
+        && (!data.keys().hasAny(["costType"]) || data.costType in ["one_time", "recurring"])
+        && data.keys().hasOnly(["name", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "productId", "productIds", "description", "expenseType", "allocationMethod", "allocations", "allocationTotalMinor", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status", "costType", "recurrenceStartMonth", "recurrenceEndDate", "recurrenceStatus", "recurrenceResumeMonth", "recurringSourceId", "monthOverride", "series", "channel", "campaignName"]);
+    }
+    function marketingPath(marketingId) {
+      return /databases/$(database)/documents/marketing_costs/$(marketingId);
+    }
+    function parentMarketingAfter() {
+      return getAfter(marketingPath(request.resource.data.marketingCostId)).data;
+    }
+    function parentMarketingBefore() {
+      return get(marketingPath(resource.data.marketingCostId)).data;
+    }
+    function marketingLineTiedToParentAfter() {
+      return request.resource.data.marketingCostId is string
+        && existsAfter(marketingPath(request.resource.data.marketingCostId))
+        && request.resource.data.productId in parentMarketingAfter().productIds
+        && request.resource.data.totalAmountMinor == parentMarketingAfter().amountMinor
+        && request.resource.data.currency == parentMarketingAfter().currency
+        && request.resource.data.financialPeriod == parentMarketingAfter().financialPeriod
+        && lineAmountFits(parentMarketingAfter());
+    }
+    function canWriteMarketingLine() {
+      return marketingLineTiedToParentAfter()
+        && writePeriodOpen()
+        && (
+          isAdminOrFinance()
+          || (
+            lineMatchesAllocation(parentMarketingAfter())
+            && ownsProduct(request.resource.data.productId)
+            && (
+              ownsAllProducts(parentMarketingAfter().productIds)
+              || (resource != null && ownsAllProducts(parentMarketingBefore().productIds))
+            )
+          )
+        );
+    }
+    function validMarketingLine() {
+      return text("marketingCostId", 1, 128)
+        && text("expenseId", 1, 128)
+        && text("productId", 1, 128)
+        && text("categoryId", 1, 80)
+        && text("name", 1, 120)
+        && request.resource.data.amountMinor is int
+        && request.resource.data.totalAmountMinor is int
+        && currencyOk()
+        && dateOk("transactionDate")
+        && periodOk()
+        && text("vendor", 0, 120)
+        && text("description", 0, 500)
+        && flagOk()
+        && statusOk()
+        && request.resource.data.channel in ["google", "facebook", "instagram", "linkedin", "youtube", "email", "organic_search", "affiliate", "influencer", "events", "other"]
+        && text("campaignName", 0, 120)
+        && (!request.resource.data.keys().hasAny(["costType"]) || request.resource.data.costType in ["one_time", "recurring"])
+        && request.resource.data.keys().hasOnly(["expenseId", "marketingCostId", "productId", "categoryId", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status", "costType", "channel", "campaignName"]);
     }
 
     match /users/{userId} {
@@ -537,6 +624,25 @@ service cloud.firestore {
     match /expense_audit/{id} {
       allow read: if (writerActive() && isAdminOrFinance()) || (activeProfile() && ownsAllProducts(resource.data.productIds));
       allow create, update, delete: if false;
+    }
+
+    match /marketing_costs/{id} {
+      allow read: if canReadOwnedRecord(resource.data.productIds, resource.data.allocations);
+      allow create: if writerActive() && canWriteOwnedExpense() && validMarketingCost() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if writerActive() && canWriteOwnedExpense() && validMarketingCost() && unchangedIdentity() && writePeriodOpen() && existingPeriodOpen()
+        && (isAdminOrFinance() || (ownsAllProducts(resource.data.productIds) && allocationsOwned(resource.data.allocations)));
+      allow delete: if writerActive() && isAdmin();
+    }
+
+    match /marketing_cost_lines/{id} {
+      allow read: if canReadProduct(resource.data.productId);
+      allow create: if writerActive() && canWriteMarketingLine() && validMarketingLine();
+      allow update: if writerActive() && canWriteMarketingLine()
+        && validMarketingLine()
+        && existingPeriodOpen()
+        && request.resource.data.marketingCostId == resource.data.marketingCostId
+        && request.resource.data.productId == resource.data.productId;
+      allow delete: if writerActive() && isAdmin();
     }
 
     match /infrastructure_costs/{id} {
@@ -605,6 +711,12 @@ service cloud.firestore {
     }
 
     match /revenue_categories/{id} {
+      allow read: if activeProfile();
+      allow create, update: if writerActive() && isAdmin() && validCategory();
+      allow delete: if writerActive() && isAdmin();
+    }
+
+    match /marketing_categories/{id} {
       allow read: if activeProfile();
       allow create, update: if writerActive() && isAdmin() && validCategory();
       allow delete: if writerActive() && isAdmin();
