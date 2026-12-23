@@ -1,7 +1,8 @@
 import { parseCostTypeLabel } from "./recurring-expenses";
 import { prepareAllocation } from "./finance";
+import { parseMarketingChannelLabel } from "./marketing";
 import { parseMoneyToMinor } from "./money";
-import { CURRENCIES, type AllocationSlice, type Category, type CostType, type ExpenseRecord, type Product, type RecordStatus, type RevenueRecord } from "./types";
+import { CURRENCIES, type AllocationSlice, type Category, type CostType, type ExpenseRecord, type MarketingChannel, type MarketingCostRecord, type Product, type RecordStatus, type RevenueRecord } from "./types";
 
 export interface ImportFilters {
   period: string;
@@ -42,6 +43,12 @@ export interface ExpenseImportRow {
   recurrenceStartMonth: string;
   recurrenceEndDate: string;
   recurrenceStatus: "" | "active" | "paused" | "stopped";
+}
+
+export interface MarketingImportRow extends ExpenseImportRow {
+  channel: MarketingChannel;
+  campaignName: string;
+  expenseType: "direct" | "shared";
 }
 
 function headerKey(key: string): string {
@@ -256,12 +263,86 @@ export function parseExpenseImportRows(
   return { records, errors };
 }
 
+export function parseMarketingImportRows(
+  rows: Record<string, unknown>[],
+  products: Product[],
+  categories: Category[],
+  filters: ImportFilters,
+): { records: MarketingImportRow[]; errors: string[] } {
+  const records: MarketingImportRow[] = [];
+  const errors: string[] = [];
+  rows.forEach((raw, index) => {
+    const rowNumber = index + 2;
+    try {
+      const row = normalizeFinanceImportRecord(raw);
+      const date = normalizeImportDate(field(row, "date", "transactionDate", "expensedate", "marketingdate"));
+      const month = field(row, "month", "financialPeriod", "period");
+      if (!date && !month) throw new Error("Enter a date or month.");
+      const transactionDate = date || `${month}-01`;
+      const financialPeriod = normalizePeriod(month, transactionDate, filters.period);
+      const category = resolveCategory(field(row, "marketingcategory", "expensecategory", "category"), categories);
+      const amountMinor = parseMoneyToMinor(field(row, "amount"));
+      if (amountMinor === 0) throw new Error("Amount cannot be zero.");
+      const vendor = field(row, "vendor", "agency", "vendoragency");
+      const description = field(row, "description");
+      const campaignName = field(row, "campaign", "campaignname");
+      const name = field(row, "name", "marketingexpensename", "expensename", "campaign", "campaignname") || description || [category.name, vendor].filter(Boolean).join(" · ");
+      if (name.length < 2 || name.length > 120) throw new Error("Enter a marketing expense name or description.");
+      if (vendor.length > 120) throw new Error("Vendor must be 120 characters or fewer.");
+      if (description.length > 500) throw new Error("Description must be 500 characters or fewer.");
+      if (campaignName.length > 120) throw new Error("Campaign name must be 120 characters or fewer.");
+      const notes = field(row, "notes");
+      if (notes.length > 500) throw new Error("Notes must be 500 characters or fewer.");
+      const split = parseExpenseAllocations(field(row, "product"), field(row, "allocations"), amountMinor, products);
+      if (split.expenseType === "company" || split.allocations.length === 0) throw new Error("Allocate this marketing cost to one or more products.");
+      if (filters.allowedProductIds && split.allocations.some((slice) => !filters.allowedProductIds?.includes(slice.productId))) {
+        throw new Error("Allocate this marketing cost only to your assigned products.");
+      }
+      if (filters.productId !== "all" && !split.allocations.some((slice) => slice.productId === filters.productId)) {
+        throw new Error("Product must match the selected product filter.");
+      }
+      const costType = parseCostTypeLabel(field(row, "costtype", "cost type"));
+      const endDate = field(row, "recurrenceenddate", "enddate");
+      if (endDate && !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) throw new Error("Recurrence end date must be YYYY-MM-DD.");
+      records.push({
+        rowNumber,
+        name,
+        categoryId: category.id,
+        amountMinor,
+        currency: normalizeCurrency(field(row, "currency"), filters.currency),
+        transactionDate,
+        financialPeriod,
+        vendor,
+        description,
+        notes,
+        status: normalizeStatus(field(row, "paymentstatus", "status")),
+        costType,
+        recurrenceStartMonth: costType === "recurring" ? financialPeriod : "",
+        recurrenceEndDate: costType === "recurring" ? endDate : "",
+        recurrenceStatus: costType === "recurring" ? "active" : "",
+        channel: parseMarketingChannelLabel(field(row, "channel", "marketingchannel")),
+        campaignName: campaignName || name,
+        expenseType: split.expenseType === "direct" ? "direct" : "shared",
+        allocationMethod: split.allocationMethod,
+        allocations: split.allocations,
+      });
+    } catch (error) {
+      errors.push(`Row ${rowNumber}: ${error instanceof Error ? error.message : "Invalid marketing cost row."}`);
+    }
+  });
+  return { records, errors };
+}
+
 export function revenueImportKey(record: Pick<RevenueRecord, "productId" | "categoryId" | "transactionDate" | "amountMinor" | "currency" | "description" | "referenceNumber" | "status">): string {
   return [record.productId, record.categoryId, record.transactionDate, record.amountMinor, record.currency, record.description.trim().toLowerCase(), record.referenceNumber.trim().toLowerCase(), record.status].join("|");
 }
 
 export function expenseImportKey(record: Pick<ExpenseRecord, "name" | "categoryId" | "transactionDate" | "amountMinor" | "currency" | "vendor" | "productIds" | "status">): string {
   return [record.name.trim().toLowerCase(), record.categoryId, record.transactionDate, record.amountMinor, record.currency, record.vendor.trim().toLowerCase(), [...record.productIds].sort().join(","), record.status].join("|");
+}
+
+export function marketingImportKey(record: Pick<MarketingCostRecord, "name" | "categoryId" | "transactionDate" | "amountMinor" | "currency" | "vendor" | "productIds" | "status" | "channel" | "campaignName">): string {
+  return [record.name.trim().toLowerCase(), record.categoryId, record.transactionDate, record.amountMinor, record.currency, record.vendor.trim().toLowerCase(), [...record.productIds].sort().join(","), record.status, record.channel, record.campaignName.trim().toLowerCase()].join("|");
 }
 
 export const REVENUE_TEMPLATE_ROWS = [
@@ -271,4 +352,9 @@ export const REVENUE_TEMPLATE_ROWS = [
 export const EXPENSE_TEMPLATE_ROWS = [
   { Date: "2026-12-08", Month: "2026-12", Product: "BayEngage", "Expense Category": "Software", "Expense Subcategory": "", Vendor: "Example Vendor", "Cost Type": "One Time", Description: "Monthly tools", Amount: "250.00", Currency: "USD", "Payment Status": "posted", Allocations: "", "Recurrence End Date": "" },
   { Date: "2026-12-09", Month: "2026-12", Product: "", "Expense Category": "Software", "Expense Subcategory": "", Vendor: "Example Vendor", "Cost Type": "Recurring", Description: "Shared platform", Amount: "100.00", Currency: "USD", "Payment Status": "posted", Allocations: "BayEngage 60%; BayRewards 40%", "Recurrence End Date": "" },
+];
+
+export const MARKETING_TEMPLATE_ROWS = [
+  { Date: "2026-12-08", Month: "2026-12", Product: "BayEngage", "Marketing Category": "Google Ads", Channel: "Google", Campaign: "December search", Vendor: "Google", "Cost Type": "One Time", Description: "Search campaign", Amount: "2500.00", Currency: "USD", "Payment Status": "posted", Allocations: "", "Recurrence End Date": "", Notes: "" },
+  { Date: "2026-12-09", Month: "2026-12", Product: "", "Marketing Category": "Agency & Consulting", Channel: "Other", Campaign: "Brand retainer", Vendor: "Example Agency", "Cost Type": "Recurring", Description: "Shared retainer", Amount: "5000.00", Currency: "USD", "Payment Status": "posted", Allocations: "BayEngage 50%; BayRewards 30%; InboxEagle 20%", "Recurrence End Date": "", Notes: "" },
 ];

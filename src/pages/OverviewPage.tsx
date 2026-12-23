@@ -33,6 +33,7 @@ import {
   listProducts,
   recomputePeriod,
 } from "@/services/api";
+import { listMarketingCostLines, listMarketingCosts } from "@/services/marketing";
 
 async function loadScoped(currency: string, period: string, company: boolean, productId: string, productIds: string[]) {
   if (company && productId === "all") return getSummary(currency, period, null);
@@ -147,6 +148,15 @@ export default function OverviewPage() {
         const items = await listInfrastructureLines(currency, period, ids);
         return items.filter((item) => item.status === "posted").map((item) => ({ label: `${item.name} · ${productName(item.productId)}`, amount: item.amountMinor }));
       }
+      if (categoryId === "marketing_costs") {
+        if (company && productId === "all") {
+          const items = await listMarketingCosts(currency, period);
+          return items.filter((item) => item.status === "posted").map((item) => ({ label: item.name, amount: item.amountMinor }));
+        }
+        const ids = productId === "all" ? profile.productIds : [productId];
+        const items = await listMarketingCostLines(currency, period, ids);
+        return items.filter((item) => item.status === "posted").map((item) => ({ label: item.name, amount: item.amountMinor }));
+      }
       if (company && productId === "all") {
         const items = await listExpenses(currency, period);
         return items.filter((item) => item.status === "posted" && item.categoryId === categoryId).map((item) => ({ label: item.name, amount: item.amountMinor }));
@@ -193,8 +203,8 @@ export default function OverviewPage() {
   const priorPending = previous.isPending;
   const moneyDelta = (now: number, then: number | undefined) => (priorPending ? undefined : then == null ? null : percentChangeBps(now, then));
   const rateDelta = (now: number | null, then: number | null | undefined) => (priorPending ? undefined : now == null || then == null ? null : now - then);
-  const operatingMinor = current.infrastructureCostMinor + current.otherExpenseMinor;
-  const priorOperating = prior ? prior.infrastructureCostMinor + prior.otherExpenseMinor : undefined;
+  const operatingMinor = current.infrastructureCostMinor + current.otherExpenseMinor + (current.marketingCostMinor ?? 0);
+  const priorOperating = prior ? prior.infrastructureCostMinor + prior.otherExpenseMinor + (prior.marketingCostMinor ?? 0) : undefined;
   const comparison = `vs ${periodLabel(previousPeriod(period))}`;
   const kpiTooltips = overviewKpiTooltips(overviewKpiScope(company, productId));
   const visibleTotal = rows.reduce((sum, row) => sum + row.expenseMinor, 0);
@@ -292,6 +302,7 @@ export default function OverviewPage() {
         <DashboardPanel title="Infrastructure cost summary">
           <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <InsightStat label="Total infrastructure" value={formatMoney(current.infrastructureCostMinor, currency)} />
+            <InsightStat label="Total marketing" value={formatMoney(current.marketingCostMinor ?? 0, currency)} />
             <InsightStat label="AWS" value={formatMoney(infra.aws, currency)} />
             <InsightStat label="Firebase" value={formatMoney(infra.firebase, currency)} />
             <InsightStat label="Hosting" value={formatMoney(infra.hosting, currency)} />

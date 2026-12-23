@@ -346,6 +346,23 @@ export function ProfitabilityTrendChart({
   );
 }
 
+export function AmountBars({ points, currency, name = "Amount" }: { points: { period: string; amountMinor: number }[]; currency: string; name?: string }) {
+  const data = points.map((point) => ({ ...point, label: periodLabel(point.period) }));
+  return (
+    <div className="h-64">
+      <ResponsiveContainer width="100%" height="100%">
+        <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke="#EEF0F4" vertical={false} />
+          <XAxis dataKey="label" tick={axisTick} axisLine={false} tickLine={false} />
+          <YAxis tickFormatter={formatAxisMoney} tick={axisTick} axisLine={false} tickLine={false} width={52} />
+          <Tooltip formatter={(value) => formatMoney(Number(value ?? 0), currency)} contentStyle={tooltipStyle} />
+          <Bar dataKey="amountMinor" name={name} fill="#6D28D9" radius={[4, 4, 0, 0]} maxBarSize={32} />
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
 export function RevenueBars({ points, currency }: { points: { period: string; revenueMinor: number }[]; currency: string }) {
   return <RevenueTrendChart points={points} currency={currency} />;
 }

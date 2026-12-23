@@ -9,7 +9,7 @@ import { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, compl
 import { assertAppCheck, callableSecurity, requireVerifiedEmail } from "./callable-auth";
 import { recomputePeriod } from "./recompute";
 import { openReportingMonths } from "./open-month";
-import { generateRecurringExpenses } from "./recurring";
+import { generateRecurringExpenses, generateRecurringMarketingCosts } from "./recurring";
 import { createManagedUser, listManagedUsers, setManagedUserStatus, updateManagedUser } from "./user-management";
 
 export { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, completeViewerProvision, createManagedUser, listManagedUsers, recordFailedLogin, recordLogout, setManagedUserStatus, updateManagedUser };
@@ -112,6 +112,15 @@ export const openReportingMonth = onCall(callableSecurity, async (request) => {
   }
   const created = await openReportingMonths(currentFinancialPeriod());
   return { created };
+});
+export const onMarketingCostWritten = onDocumentWrittenWithAuthContext("marketing_costs/{id}", async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  await auditWrite("marketing_costs", event.params.id, before, after, event.authId, event.authType);
+  await refresh(before, after);
+  if (after?.costType === "recurring" && (!after.recurringSourceId || after.recurringSourceId === event.params.id)) {
+    await generateRecurringMarketingCosts(currentFinancialPeriod());
+  }
 });
 export const onInfrastructureWritten = onDocumentWrittenWithAuthContext("infrastructure_costs/{id}", async (event) => {
   await auditWrite("infrastructure_costs", event.params.id, event.data?.before.data(), event.data?.after.data(), event.authId, event.authType);

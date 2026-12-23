@@ -14,10 +14,11 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
   const db = getFirestore();
   const settings = await db.collection("settings").doc("app").get();
   if (settings.data()?.seedInProgress === true) return;
-  const [products, revenues, expenses, infrastructure, allocations, employees, commonSnap] = await Promise.all([
+  const [products, revenues, expenses, marketing, infrastructure, allocations, employees, commonSnap] = await Promise.all([
     db.collection("products").get(),
     db.collection("revenue").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("expenses").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
+    db.collection("marketing_costs").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("infrastructure_costs").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("employee_allocations").where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get(),
     db.collection("employees").get(),
@@ -29,6 +30,10 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
   const productRows = products.docs.map((item) => ({ id: item.id, ...(item.data() as { status: string; archived: boolean }) }));
   const revenueRows = revenues.docs.map((item) => ({ id: item.id, ...(item.data() as { productId: string; amountMinor: number; status: "posted" | "void" }) }));
   const expenseRows = expenses.docs.map((item) => {
+    const data = item.data() as { amountMinor: number; categoryId: string; status: "posted" | "void"; allocations: { productId: string; amountMinor: number }[] };
+    return { id: item.id, amountMinor: data.amountMinor, categoryId: data.categoryId, status: data.status, allocations: data.allocations ?? [] };
+  });
+  const marketingRows = marketing.docs.map((item) => {
     const data = item.data() as { amountMinor: number; categoryId: string; status: "posted" | "void"; allocations: { productId: string; amountMinor: number }[] };
     return { id: item.id, amountMinor: data.amountMinor, categoryId: data.categoryId, status: data.status, allocations: data.allocations ?? [] };
   });
@@ -53,11 +58,12 @@ export async function recomputePeriod(currency: string, financialPeriod: string)
     products: productRows,
     revenues: revenueRows,
     expenses: expenseRows,
+    marketing: marketingRows,
     infrastructure: infraRows,
     employeeAllocations: allocationRows,
     employees: employeeRows,
   }));
-  const postedSources = [...revenues.docs, ...expenses.docs, ...infrastructure.docs].filter((item) => item.data().status === "posted");
+  const postedSources = [...revenues.docs, ...expenses.docs, ...marketing.docs, ...infrastructure.docs].filter((item) => item.data().status === "posted");
   const illustrative = postedSources.length > 0 && postedSources.every((item) => item.data().illustrative === true) && allocations.docs.every((item) => item.data().illustrative === true);
   const updatedAt = new Date().toISOString();
   const batch = db.batch();

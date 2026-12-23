@@ -14,7 +14,7 @@ const ICON_TONES = {
   slate: "bg-[#F8FAFC] text-[#475569]",
 } as const;
 
-function KpiInfo({ label, tooltip }: { label: string; tooltip: KpiTooltipCopy }) {
+export function KpiInfo({ label, tooltip }: { label: string; tooltip: KpiTooltipCopy }) {
   const [open, setOpen] = useState(false);
   const tooltipId = useId();
   const openBeforePointer = useRef(false);

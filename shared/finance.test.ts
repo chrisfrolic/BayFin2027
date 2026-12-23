@@ -379,6 +379,49 @@ describe("period summary", () => {
     expect(summary.products.find((product) => product.productId === "bayengage")?.employeeCostMinor).toBe(362_980);
     expect(summary.products.find((product) => product.productId === "bayreviews")?.employeeCostMinor).toBe(250_920);
   });
+
+  it("includes allocated marketing costs once in company and product expenses", () => {
+    const allocations = prepareAllocation({
+      amountMinor: 500_000,
+      method: "percentage",
+      rows: [
+        { productId: "bayengage", percentBps: 5_000 },
+        { productId: "bayrewards", percentBps: 3_000 },
+        { productId: "inboxeagle", percentBps: 2_000 },
+      ],
+    });
+    expect(allocations).toEqual([
+      { productId: "bayengage", percentBps: 5_000, amountMinor: 250_000 },
+      { productId: "bayrewards", percentBps: 3_000, amountMinor: 150_000 },
+      { productId: "inboxeagle", percentBps: 2_000, amountMinor: 100_000 },
+    ]);
+    const summary = buildPeriodSummary({
+      productIds: ["bayengage", "bayrewards", "inboxeagle"],
+      activeProductCount: 3,
+      accrueUnallocatedEmployees: false,
+      revenues: [{ id: "rev", productId: "bayengage", amountMinor: 1_000_000, status: "posted" }],
+      expenses: [{ id: "ops", categoryId: "operations", amountMinor: 40_000, status: "posted", allocations: [{ productId: "bayengage", amountMinor: 40_000 }] }],
+      marketing: [
+        { id: "mkt-direct", categoryId: "google-ads", amountMinor: 80_000, status: "posted", allocations: [{ productId: "bayengage", amountMinor: 80_000 }] },
+        { id: "mkt-shared", categoryId: "agency-consulting", amountMinor: 500_000, status: "posted", allocations },
+        { id: "mkt-void", categoryId: "seo", amountMinor: 9_999, status: "void", allocations: [{ productId: "bayrewards", amountMinor: 9_999 }] },
+      ],
+      infrastructure: [],
+      employeeAllocations: [],
+      employees: [],
+    });
+    expect(summary.otherExpenseMinor).toBe(40_000);
+    expect(summary.marketingCostMinor).toBe(580_000);
+    expect(summary.expenseMinor).toBe(620_000);
+    expect(summary.netContributionMinor).toBe(380_000);
+    expect(summary.products.find((product) => product.productId === "bayengage")?.marketingCostMinor).toBe(330_000);
+    expect(summary.products.find((product) => product.productId === "bayrewards")?.marketingCostMinor).toBe(150_000);
+    expect(summary.products.find((product) => product.productId === "inboxeagle")?.marketingCostMinor).toBe(100_000);
+    expect(summary.products.reduce((sum, product) => sum + product.marketingCostMinor, 0)).toBe(580_000);
+    expect(summary.reconciliationWarnings).toEqual([]);
+    expect(productView(summary, "bayengage").marketingCostMinor).toBe(330_000);
+    expect(productView(summary, "bayengage").expenseMinor).toBe(370_000);
+  });
 });
 
 describe("periods", () => {

@@ -1,4 +1,5 @@
 import Papa from "papaparse";
+import { loadExcelJS } from "./exceljs";
 
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 2000;
@@ -23,11 +24,6 @@ function cellText(value: unknown): string {
     if (Array.isArray(record.richText)) return record.richText.map((part) => part.text).join("");
   }
   return String(value);
-}
-
-async function loadExcelJS() {
-  const module = await import("exceljs");
-  return module.default ?? module;
 }
 
 export async function readImportRows(file: File): Promise<Record<string, unknown>[]> {

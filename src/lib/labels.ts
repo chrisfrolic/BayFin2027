@@ -1,4 +1,4 @@
-import type { AllocationMethod, CostType, EmploymentStatus, ExpenseType, InfraCategory, ProductStatus, RecurrenceStatus, Role } from "@shared/types";
+import type { AllocationMethod, CostType, EmploymentStatus, ExpenseType, InfraCategory, MarketingChannel, ProductStatus, RecurrenceStatus, Role } from "@shared/types";
 
 export const ROLE_LABEL: Record<Role, string> = {
   admin: "Admin",
@@ -39,6 +39,20 @@ export const ALLOCATION_LABEL: Record<AllocationMethod, string> = {
   manual: "Manual allocation",
 };
 
+export const MARKETING_CHANNEL_LABEL: Record<MarketingChannel, string> = {
+  google: "Google",
+  facebook: "Facebook",
+  instagram: "Instagram",
+  linkedin: "LinkedIn",
+  youtube: "YouTube",
+  email: "Email",
+  organic_search: "Organic Search",
+  affiliate: "Affiliate",
+  influencer: "Influencer",
+  events: "Events",
+  other: "Other",
+};
+
 export const INFRA_LABEL: Record<InfraCategory, string> = {
   aws: "AWS",
   firebase: "Firebase",
@@ -56,6 +70,7 @@ export const EMPLOYMENT_LABEL: Record<EmploymentStatus, string> = {
 export function categoryLabel(categoryId: string, names: Map<string, string>): string {
   if (categoryId === "employee_costs") return "Employee Costs";
   if (categoryId === "infrastructure") return "Infrastructure";
+  if (categoryId === "marketing_costs") return "Marketing Costs";
   return names.get(categoryId) ?? categoryId;
 }
 

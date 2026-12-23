@@ -88,6 +88,7 @@ function summary(scope: "company" | "product", productId: string | null) {
     expenseMinor: 25_000,
     employeeCostMinor: 0,
     infrastructureCostMinor: 0,
+    marketingCostMinor: 0,
     otherExpenseMinor: 25_000,
     unallocatedExpenseMinor: 0,
     netContributionMinor: 25_000,
