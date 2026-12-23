@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
-import { Minus, TrendingDown, TrendingUp } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
+import { Info, Minus, TrendingDown, TrendingUp } from "lucide-react";
 import { formatDelta } from "@shared/money";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { KpiTooltipCopy } from "@/lib/kpi-tooltips";
 import { cn } from "@/lib/utils";
 
 const ICON_TONES = {
@@ -12,6 +14,40 @@ const ICON_TONES = {
   slate: "bg-[#F8FAFC] text-[#475569]",
 } as const;
 
+function KpiInfo({ label, tooltip }: { label: string; tooltip: KpiTooltipCopy }) {
+  const [open, setOpen] = useState(false);
+  const tooltipId = useId();
+  const openBeforePointer = useRef(false);
+
+  return (
+    <Tooltip open={open} onOpenChange={setOpen} delayDuration={120}>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          className="kpi-info"
+          aria-label={`About ${label}`}
+          aria-expanded={open}
+          aria-controls={open ? tooltipId : undefined}
+          onPointerDown={() => {
+            openBeforePointer.current = open;
+          }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+          onClick={(event) => {
+            event.preventDefault();
+            setOpen(!openBeforePointer.current);
+          }}
+        >
+          <Info className="size-3.5" aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent id={tooltipId} side="bottom" align="start">
+        <p>{tooltip}</p>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function KpiCard({
   label,
   value,
@@ -21,6 +57,7 @@ export function KpiCard({
   polarity = "higher-better",
   tone = "purple",
   valueTone = "default",
+  tooltip,
 }: {
   label: string;
   value: string;
@@ -30,6 +67,7 @@ export function KpiCard({
   polarity?: "higher-better" | "lower-better";
   tone?: keyof typeof ICON_TONES;
   valueTone?: "default" | "negative";
+  tooltip?: KpiTooltipCopy;
 }) {
   const pending = deltaBps === undefined;
   const unavailable = deltaBps == null;
@@ -45,7 +83,10 @@ export function KpiCard({
     <article className="dash-panel flex min-h-[118px] flex-col justify-between">
       <div className="flex items-center gap-2.5">
         <span className={cn("grid size-8 shrink-0 place-items-center rounded-full", ICON_TONES[tone])}>{icon}</span>
-        <p className="dash-stat-label">{label}</p>
+        <div className="flex min-w-0 items-start gap-1">
+          <p className="dash-stat-label">{label}</p>
+          {tooltip ? <KpiInfo label={label} tooltip={tooltip} /> : null}
+        </div>
       </div>
       <p className={cn("mt-3 text-xl leading-7 font-semibold tracking-tight tabular-nums", valueTone === "negative" ? "text-rose-700" : "text-[#12141A]")}>
         {value}

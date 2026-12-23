@@ -21,6 +21,7 @@ import { auth, database, functions } from "@/lib/firebase";
 import { carriedRecordId, carriedTransactionDate, infrastructureToCarry } from "@shared/open-month";
 import { FIRST_REPORTING_PERIOD, currentPeriod, latestReportingPeriod, previousPeriod, shiftPeriod } from "@shared/periods";
 import { canAccessInfrastructureCosts, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials } from "@/lib/permissions";
+import { sortProductsByCode } from "@/lib/product-sort";
 import { slugify } from "@/lib/utils";
 
 export interface AccessScope {
@@ -42,13 +43,13 @@ export async function listProducts(): Promise<Product[]> {
   if (!profile) return [];
   if (profile.role === "admin" || profile.role === "hr_finance" || profile.companyAccess) {
     const items = await readFiltered<Product>("products", []);
-    return items.sort((a, b) => a.name.localeCompare(b.name));
+    return sortProductsByCode(items);
   }
   const items = await Promise.all(profile.productIds.map(async (productId) => {
     const snap = await getDoc(doc(database(), "products", productId));
     return snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<Product, "id">) }) : null;
   }));
-  return items.filter((item): item is Product => item != null).sort((a, b) => a.name.localeCompare(b.name));
+  return sortProductsByCode(items.filter((item): item is Product => item != null));
 }
 
 export async function saveProduct(input: Omit<Product, "createdAt" | "updatedAt"> & { createdAt?: string }, actor: string): Promise<void> {

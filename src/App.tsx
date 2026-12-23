@@ -3,6 +3,7 @@ import { Component, lazy, Suspense, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Toaster } from "sonner";
 import { AppShell } from "@/components/layout/AppShell";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { LoadingBlock } from "@/components/states";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { FilterProvider } from "@/context/FilterContext";
@@ -64,27 +65,29 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <FilterProvider>
-          <BrowserRouter>
-            <AppErrorBoundary>
-              <Suspense fallback={<div className="p-6"><LoadingBlock /></div>}>
-                <Routes>
-                  <Route path="/login" element={<LoginPage />} />
-                  <Route element={<RequireAuth />}>
-                    <Route index element={<OverviewPage />} />
-                    <Route path="workspace" element={<WorkspacePage />} />
-                    <Route path="products" element={<RequireOperationsModule><ProductsPage /></RequireOperationsModule>} />
-                    <Route path="revenue" element={<RevenuePage />} />
-                    <Route path="expenses" element={<ExpensesPage />} />
-                    <Route path="employees" element={<RequireEmployeeCosts><EmployeesPage /></RequireEmployeeCosts>} />
-                    <Route path="infrastructure" element={<RequireInfrastructureCosts><InfrastructurePage /></RequireInfrastructureCosts>} />
-                    <Route path="reports" element={<ReportsPage />} />
-                    <Route path="settings" element={<RequireAdminModule><SettingsPage /></RequireAdminModule>} />
-                  </Route>
-                  <Route path="*" element={<Navigate to="/" replace />} />
-                </Routes>
-              </Suspense>
-            </AppErrorBoundary>
-          </BrowserRouter>
+          <TooltipProvider delayDuration={120} skipDelayDuration={200}>
+            <BrowserRouter>
+              <AppErrorBoundary>
+                <Suspense fallback={<div className="p-6"><LoadingBlock /></div>}>
+                  <Routes>
+                    <Route path="/login" element={<LoginPage />} />
+                    <Route element={<RequireAuth />}>
+                      <Route index element={<OverviewPage />} />
+                      <Route path="workspace" element={<WorkspacePage />} />
+                      <Route path="products" element={<RequireOperationsModule><ProductsPage /></RequireOperationsModule>} />
+                      <Route path="revenue" element={<RevenuePage />} />
+                      <Route path="expenses" element={<ExpensesPage />} />
+                      <Route path="employees" element={<RequireEmployeeCosts><EmployeesPage /></RequireEmployeeCosts>} />
+                      <Route path="infrastructure" element={<RequireInfrastructureCosts><InfrastructurePage /></RequireInfrastructureCosts>} />
+                      <Route path="reports" element={<ReportsPage />} />
+                      <Route path="settings" element={<RequireAdminModule><SettingsPage /></RequireAdminModule>} />
+                    </Route>
+                    <Route path="*" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </Suspense>
+              </AppErrorBoundary>
+            </BrowserRouter>
+          </TooltipProvider>
           <Toaster richColors position="top-right" />
         </FilterProvider>
       </AuthProvider>

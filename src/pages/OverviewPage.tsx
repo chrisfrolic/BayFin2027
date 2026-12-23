@@ -14,6 +14,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters, useHeaderAction } from "@/context/FilterContext";
 import { combineAssigned } from "@/lib/combine";
 import { exportCsv, majorUnits } from "@/lib/export";
+import { overviewKpiScope, overviewKpiTooltips } from "@/lib/kpi-tooltips";
 import { categoryLabel, infraGroup } from "@/lib/labels";
 import { canAccessOperationsModules, canViewCompanyInfrastructure, canViewSalaries, canWriteFinancials, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
@@ -195,6 +196,7 @@ export default function OverviewPage() {
   const operatingMinor = current.infrastructureCostMinor + current.otherExpenseMinor;
   const priorOperating = prior ? prior.infrastructureCostMinor + prior.otherExpenseMinor : undefined;
   const comparison = `vs ${periodLabel(previousPeriod(period))}`;
+  const kpiTooltips = overviewKpiTooltips(overviewKpiScope(company, productId));
   const visibleTotal = rows.reduce((sum, row) => sum + row.expenseMinor, 0);
   const profitability = [...(current.products ?? [])].sort((a, b) => b.netContributionMinor - a.netContributionMinor);
   const alerts = [
@@ -228,12 +230,12 @@ export default function OverviewPage() {
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
 
-        <KpiCard label="Total revenue" value={formatMoney(current.revenueMinor, currency)} deltaBps={moneyDelta(current.revenueMinor, prior?.revenueMinor)} comparison={comparison} icon={<DollarSign className="size-4" />} tone="blue" />
-        <KpiCard label="Total expenses" value={formatMoney(current.expenseMinor, currency)} deltaBps={moneyDelta(current.expenseMinor, prior?.expenseMinor)} comparison={comparison} icon={<Receipt className="size-4" />} polarity="lower-better" tone="amber" />
-        <KpiCard label="Net contribution" value={formatMoney(current.netContributionMinor, currency)} deltaBps={moneyDelta(current.netContributionMinor, prior?.netContributionMinor)} comparison={comparison} icon={<Scale className="size-4" />} tone="teal" valueTone={current.netContributionMinor < 0 ? "negative" : "default"} />
-        <KpiCard label="Operating expenses" value={formatMoney(operatingMinor, currency)} deltaBps={moneyDelta(operatingMinor, priorOperating)} comparison={comparison} icon={<Wallet className="size-4" />} polarity="lower-better" tone="slate" />
-        <KpiCard label="Employee costs" value={formatMoney(current.employeeCostMinor, currency)} deltaBps={moneyDelta(current.employeeCostMinor, prior?.employeeCostMinor)} comparison={comparison} icon={<Users className="size-4" />} polarity="lower-better" tone="purple" />
-        <KpiCard label="Contribution margin" value={formatBps(current.marginBps)} deltaBps={rateDelta(current.marginBps, prior?.marginBps)} comparison={comparison} icon={<Percent className="size-4" />} tone="rose" />
+        <KpiCard label="Total revenue" value={formatMoney(current.revenueMinor, currency)} deltaBps={moneyDelta(current.revenueMinor, prior?.revenueMinor)} comparison={comparison} icon={<DollarSign className="size-4" />} tone="blue" tooltip={kpiTooltips.revenue} />
+        <KpiCard label="Total expenses" value={formatMoney(current.expenseMinor, currency)} deltaBps={moneyDelta(current.expenseMinor, prior?.expenseMinor)} comparison={comparison} icon={<Receipt className="size-4" />} polarity="lower-better" tone="amber" tooltip={kpiTooltips.expenses} />
+        <KpiCard label="Net contribution" value={formatMoney(current.netContributionMinor, currency)} deltaBps={moneyDelta(current.netContributionMinor, prior?.netContributionMinor)} comparison={comparison} icon={<Scale className="size-4" />} tone="teal" valueTone={current.netContributionMinor < 0 ? "negative" : "default"} tooltip={kpiTooltips.net} />
+        <KpiCard label="Operating expenses" value={formatMoney(operatingMinor, currency)} deltaBps={moneyDelta(operatingMinor, priorOperating)} comparison={comparison} icon={<Wallet className="size-4" />} polarity="lower-better" tone="slate" tooltip={kpiTooltips.operating} />
+        <KpiCard label="Employee costs" value={formatMoney(current.employeeCostMinor, currency)} deltaBps={moneyDelta(current.employeeCostMinor, prior?.employeeCostMinor)} comparison={comparison} icon={<Users className="size-4" />} polarity="lower-better" tone="purple" tooltip={kpiTooltips.employees} />
+        <KpiCard label="Contribution margin" value={formatBps(current.marginBps)} deltaBps={rateDelta(current.marginBps, prior?.marginBps)} comparison={comparison} icon={<Percent className="size-4" />} tone="rose" tooltip={kpiTooltips.margin} />
       </section>
 
       <section className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2">

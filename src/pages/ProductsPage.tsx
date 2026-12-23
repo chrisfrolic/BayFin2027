@@ -14,6 +14,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { PRODUCT_STATUS_LABEL } from "@/lib/labels";
 import { canManageProducts } from "@/lib/permissions";
+import { sortProductsByCode } from "@/lib/product-sort";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { listProducts, newId, recomputePeriod, saveProduct, setProductArchived } from "@/services/api";
 import { toast } from "sonner";
@@ -109,7 +110,7 @@ export default function ProductsPage() {
   if (!profile) return null;
   if (products.isLoading) return <LoadingBlock />;
   if (products.error) return <ErrorNote message={errorMessage(products.error)} />;
-  const rows = (products.data ?? []).filter((product) => showArchived || !product.archived);
+  const rows = sortProductsByCode((products.data ?? []).filter((product) => showArchived || !product.archived));
 
   return (
     <div className="space-y-4">
