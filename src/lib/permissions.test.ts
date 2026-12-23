@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UserProfile } from "@shared/types";
-import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canViewAllocationPercent, canViewCommonHeadcount, canViewCompanyInfrastructure, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials, canWriteInfrastructure, employeeCostSummaryScope, employeeShareProductIds, infrastructureLineProductIds, ownsAssignedProducts } from "./permissions";
+import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canViewAllocationPercent, canViewCommonHeadcount, canViewCompanyInfrastructure, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials, canWriteInfrastructure, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, ownsAssignedProducts } from "./permissions";
 import { normalizeRole } from "@shared/types";
 
 function profile(role: UserProfile["role"], productIds: string[], companyAccess = false): UserProfile {
@@ -77,7 +77,13 @@ describe("employee cost summary scope", () => {
     expect(infrastructureLineProductIds(profile("product_head", ["inboxeagle"]), "bayengage")).toEqual([]);
     expect(infrastructureLineProductIds(profile("viewer", ["inboxeagle"]), "inboxeagle")).toEqual(["inboxeagle"]);
     expect(infrastructureLineProductIds(profile("viewer", ["inboxeagle"]), "bayrewards")).toEqual([]);
-    expect(infrastructureLineProductIds(profile("viewer", [], true), "all", ["inboxeagle", "bayengage"])).toEqual(["inboxeagle", "bayengage"]);
+    expect(infrastructureLineProductIds(profile("viewer", [], true), "all", ["inboxeagle", "bayengage"])).toEqual([]);
+    expect(infrastructureLineProductIds(profile("product_head", ["inboxeagle"], true), "all", ["inboxeagle", "bayengage"])).toEqual(["inboxeagle"]);
+    expect(hasCompanyAccess(profile("admin", [], true))).toBe(true);
+    expect(hasCompanyAccess(profile("hr_finance", [], true))).toBe(true);
+    expect(hasCompanyAccess(profile("product_head", ["inboxeagle"], true))).toBe(false);
+    expect(hasCompanyAccess(profile("viewer", ["inboxeagle"], true))).toBe(false);
+    expect(accessScopeKey(profile("product_head", ["bayengage", "inboxeagle"]))).toBe("product_head|product_head|bayengage,inboxeagle");
     expect(canViewInfrastructureProduct(profile("product_head", ["inboxeagle"]), "inboxeagle")).toBe(true);
     expect(canViewInfrastructureProduct(profile("product_head", ["inboxeagle"]), "bayengage")).toBe(false);
     expect(canViewInfrastructureProduct(profile("viewer", ["inboxeagle"]), "bayrewards")).toBe(false);

@@ -5,6 +5,7 @@ import {
   decideLoginMapping,
   filterManagedUsers,
   managedUserDocId,
+  managedUserFromProfile,
   normalizeEmail,
   parseManagedUserInput,
   resolveManagedProducts,
@@ -39,6 +40,29 @@ describe("user management helpers", () => {
     expect(companyAccessForRole("hr_finance")).toBe(true);
     expect(companyAccessForRole("product_head")).toBe(false);
     expect(companyAccessForRole("viewer")).toBe(false);
+  });
+
+  it("ignores a leftover companyAccess flag when mapping Product Head and Viewer profiles", () => {
+    expect(managedUserFromProfile({
+      uid: "head-1",
+      email: "head@targetbay.com",
+      displayName: "Pat Head",
+      role: "product_head",
+      productIds: ["bayengage"],
+      companyAccess: true,
+      createdAt: "2026-12-23T00:00:00.000Z",
+      updatedAt: "2026-12-23T00:00:00.000Z",
+    }).companyAccess).toBe(false);
+    expect(managedUserFromProfile({
+      uid: "viewer-1",
+      email: "viewer@targetbay.com",
+      displayName: "Vic Viewer",
+      role: "viewer",
+      productIds: ["inboxeagle"],
+      companyAccess: true,
+      createdAt: "2026-12-23T00:00:00.000Z",
+      updatedAt: "2026-12-23T00:00:00.000Z",
+    }).companyAccess).toBe(false);
   });
 
   it("accepts a Product Head with multiple assigned products", () => {

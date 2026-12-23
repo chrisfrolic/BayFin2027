@@ -128,5 +128,10 @@ export function canManageAccess(role: Role): boolean {
 }
 
 export function hasCompanyAccess(profile: UserProfile): boolean {
-  return profile.role === "admin" || profile.role === "hr_finance" || profile.companyAccess;
+  return profile.role === "admin" || profile.role === "hr_finance";
+}
+
+export function accessScopeKey(profile: UserProfile | null): string {
+  if (!profile) return "none";
+  return `${profile.id}|${profile.role}|${[...profile.productIds].sort().join(",")}`;
 }

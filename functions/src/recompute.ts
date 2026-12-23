@@ -159,7 +159,7 @@ async function syncEmployeeCostLines(
 }
 
 async function sanitizeAllocatedLineTotals(db: Firestore, currency: string, financialPeriod: string): Promise<void> {
-  const collections = ["expense_lines", "infrastructure_lines"] as const;
+  const collections = ["expense_lines", "infrastructure_lines", "marketing_cost_lines"] as const;
   for (const name of collections) {
     const snap = await db.collection(name).where("currency", "==", currency).where("financialPeriod", "==", financialPeriod).get();
     let batch: WriteBatch = db.batch();

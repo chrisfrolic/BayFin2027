@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Component, lazy, Suspense, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { Component, lazy, Suspense, useEffect, useRef, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Toaster } from "sonner";
 import { AppShell } from "@/components/layout/AppShell";
@@ -8,7 +8,7 @@ import { LoadingBlock } from "@/components/states";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { FilterProvider } from "@/context/FilterContext";
 import { firebaseConfigured } from "@/lib/firebase";
-import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canManageAccess } from "@/lib/permissions";
+import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canManageAccess } from "@/lib/permissions";
 import LoginPage from "@/pages/LoginPage";
 
 const OverviewPage = lazy(() => import("@/pages/OverviewPage"));
@@ -25,6 +25,19 @@ const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: 1 } },
 });
+
+function AccessQuerySync() {
+  const { profile } = useAuth();
+  const client = useQueryClient();
+  const scope = accessScopeKey(profile);
+  const previous = useRef(scope);
+  useEffect(() => {
+    if (previous.current === scope) return;
+    previous.current = scope;
+    void client.invalidateQueries();
+  }, [client, scope]);
+  return null;
+}
 
 function RequireAuth() {
   const { user, profile, loading } = useAuth();
@@ -65,6 +78,7 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
+        <AccessQuerySync />
         <FilterProvider>
           <TooltipProvider delayDuration={120} skipDelayDuration={200}>
             <BrowserRouter>

@@ -41,7 +41,7 @@ async function readFiltered<T extends { id: string }>(name: string, constraints:
 export async function listProducts(): Promise<Product[]> {
   const profile = await currentProfile();
   if (!profile) return [];
-  if (profile.role === "admin" || profile.role === "hr_finance" || profile.companyAccess) {
+  if (profile.role === "admin" || profile.role === "hr_finance") {
     const items = await readFiltered<Product>("products", []);
     return sortProductsByCode(items);
   }
@@ -147,7 +147,7 @@ export async function listManagedUsers(): Promise<ManagedUser[]> {
       status: statusFromDisabled(user.disabled),
       uid: user.id,
       lastLoginAt: user.lastLoginAt ?? null,
-      companyAccess: user.companyAccess || companyAccessForRole(user.role),
+      companyAccess: companyAccessForRole(user.role),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       createdBy: "system",
@@ -182,7 +182,7 @@ export async function setManagedUserStatus(id: string, status: AccountStatus): P
   await httpsCallable(callableFunctions(), "setManagedUserStatus")({ id, status });
 }
 
-async function currentProfile(): Promise<UserProfile | null> {
+export async function currentProfile(): Promise<UserProfile | null> {
   const uid = auth?.currentUser?.uid;
   if (!uid || auth?.currentUser?.emailVerified !== true) return null;
   const snap = await getDoc(doc(database(), "users", uid));
@@ -220,7 +220,7 @@ function ownsProducts(profile: UserProfile | null, productIds: string[]): boolea
   return profile.role === "product_head" && productIds.length > 0 && productIds.every((productId) => profile.productIds.includes(productId));
 }
 
-async function requireAssignedWriter(productIds: string[]): Promise<UserProfile> {
+export async function requireAssignedWriter(productIds: string[]): Promise<UserProfile> {
   const profile = await currentProfile();
   if (!profile || !canWriteAssignedFinancials(profile)) permissionDenied();
   if (profile.role === "admin" || profile.role === "hr_finance") return profile;
@@ -235,7 +235,15 @@ async function readMonth<T extends { id: string }>(name: string, currency: strin
 }
 
 export async function listRevenue(currency: string, period: string, scope: AccessScope): Promise<RevenueRecord[]> {
-  if (scope.company) return readMonth<RevenueRecord>("revenue", currency, period);
+  const profile = await currentProfile();
+  if (!profile) return [];
+  if (scope.company) {
+    if (profile.role !== "admin" && profile.role !== "hr_finance") permissionDenied();
+    return readMonth<RevenueRecord>("revenue", currency, period);
+  }
+  if (profile.role !== "admin" && profile.role !== "hr_finance" && scope.productIds.some((productId) => !profile.productIds.includes(productId))) {
+    permissionDenied();
+  }
   const groups = await Promise.all(
     scope.productIds.map((productId) => readMonth<RevenueRecord>("revenue", currency, period, where("productId", "==", productId))),
   );
@@ -681,6 +689,7 @@ async function generateMissingRecurringExpenses(currency: string, period: string
 }
 
 export async function setRecurrenceStatus(record: ExpenseRecord, status: "active" | "paused" | "stopped", actor: string): Promise<void> {
+  await requireAssignedWriter(record.productIds ?? []);
   const sourceId = record.recurringSourceId || record.id;
   const now = new Date().toISOString();
   const sourceSnap = await getDoc(doc(database(), "expenses", sourceId));

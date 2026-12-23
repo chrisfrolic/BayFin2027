@@ -143,7 +143,7 @@ export function managedUserFromProfile(input: {
     status: statusFromDisabled(input.disabled),
     uid: input.uid,
     lastLoginAt: input.lastLoginAt ?? null,
-    companyAccess: companyAccessForRole(role) || input.companyAccess,
+    companyAccess: companyAccessForRole(role),
     createdAt: input.createdAt,
     updatedAt: input.updatedAt,
     createdBy: "system",

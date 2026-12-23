@@ -30,7 +30,7 @@ function asManagedUser(id: string, data: DocumentData): ManagedUser {
     status: data.status === "inactive" ? "inactive" : "active",
     uid: typeof data.uid === "string" && data.uid ? data.uid : null,
     lastLoginAt: typeof data.lastLoginAt === "string" ? data.lastLoginAt : null,
-    companyAccess: data.companyAccess === true || companyAccessForRole(role),
+    companyAccess: companyAccessForRole(role),
     createdAt: typeof data.createdAt === "string" ? data.createdAt : "",
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : "",
     createdBy: typeof data.createdBy === "string" ? data.createdBy : "",

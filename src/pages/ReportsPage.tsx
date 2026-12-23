@@ -3,10 +3,12 @@ import { useMemo, useState } from "react";
 import { visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { formatBps, formatMoney } from "@shared/money";
 import { FIRST_REPORTING_PERIOD, latestReportingPeriod, periodLabel, periodsBetween, reportingPeriods } from "@shared/periods";
+import type { FinancialSummary } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
+import { combineAssigned } from "@/lib/combine";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { categoryLabel, COST_TYPE_LABEL, MARKETING_CHANNEL_LABEL } from "@/lib/labels";
 import { canAccessOperationsModules, canViewCommonHeadcount, canViewCompanyInfrastructure, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, salaryRegisterVisible } from "@/lib/permissions";
@@ -14,6 +16,13 @@ import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
 import { listMarketingCategories, listMarketingCostLines, listMarketingCosts } from "@/services/marketing";
 import { normalizeCostType } from "@shared/recurring-expenses";
+
+async function loadReportSummary(currency: string, period: string, company: boolean, productId: string, productIds: string[]): Promise<FinancialSummary | null> {
+  if (company && productId === "all") return getSummary(currency, period, null);
+  if (productId !== "all") return getSummary(currency, period, productId);
+  const parts = (await Promise.all(productIds.map((id) => getSummary(currency, period, id)))).filter((item): item is FinancialSummary => item != null);
+  return parts.length ? combineAssigned(parts, currency, period) : null;
+}
 
 const REPORTS = [
   ["company", "Company financial summary"],
@@ -52,11 +61,11 @@ export default function ReportsPage() {
   const company = profile ? hasCompanyAccess(profile) : false;
   const periods = useMemo(() => (start <= end ? periodsBetween(start, end) : [end]), [start, end]);
   const data = useQuery({
-    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id, marketingCategories.data?.length ?? 0],
+    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id, profile?.role, profile?.productIds.join("|"), marketingCategories.data?.length ?? 0],
     enabled: !!profile,
     queryFn: async (): Promise<Record<string, string>[]> => {
       if (!profile) return [];
-      const summaries = await Promise.all(periods.map((item) => getSummary(currency, item, company && productId === "all" ? null : productId === "all" ? profile.productIds[0] ?? null : productId)));
+      const summaries = await Promise.all(periods.map((item) => loadReportSummary(currency, item, company, productId, profile.productIds)));
       if (report === "company" || report === "contribution" || report === "product" || report === "categories") {
         return summaries.flatMap((summary, index): Record<string, string>[] => {
           if (!summary) return [];
@@ -92,7 +101,7 @@ export default function ReportsPage() {
         });
       }
       if (report === "revenue") {
-        const groups = await Promise.all(periods.map((item) => listRevenue(currency, item, { company: company && productId === "all", productIds: productId === "all" ? profile.productIds : [productId] })));
+        const groups = await Promise.all(periods.map((item) => listRevenue(currency, item, { company: company && productId === "all", productIds: productId === "all" ? profile.productIds : (company || profile.productIds.includes(productId) ? [productId] : []) })));
         return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId)).map((record) => ({
           Date: record.transactionDate,
           Period: record.financialPeriod,
@@ -132,7 +141,7 @@ export default function ReportsPage() {
       }
       if (report.startsWith("marketing")) {
         const loadParents = company && productId === "all";
-        const ids = productId === "all" ? profile.productIds : [productId];
+        const ids = productId === "all" ? profile.productIds : (company || profile.productIds.includes(productId) ? [productId] : []);
         if (loadParents) {
           const groups = await Promise.all(periods.map((item) => listMarketingCosts(currency, item)));
           const posted = groups.flat().filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId)) && (categoryId === "all" || record.categoryId === categoryId));
@@ -228,7 +237,7 @@ export default function ReportsPage() {
       }
       if (report === "expenses") {
         if (!company) {
-          const ids = productId === "all" ? profile.productIds : [productId];
+          const ids = productId === "all" ? profile.productIds : (profile.productIds.includes(productId) ? [productId] : []);
           const groups = await Promise.all(periods.map((item) => listExpenseLines(currency, item, ids)));
           return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId)).map((record) => ({
             Date: record.transactionDate,

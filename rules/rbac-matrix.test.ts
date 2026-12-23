@@ -122,6 +122,7 @@ describe("role-based security matrix", () => {
         updatedAt: stamp,
         status: "posted",
       });
+      await setDoc(doc(db, "financial_summaries", "USD_2026-12_company"), { scope: "company", productId: null, employeeCostMinor: 500_000 });
       await setDoc(doc(db, "audit_logs", "log-1"), {
         action: "update",
         collection: "revenue",
@@ -146,6 +147,7 @@ describe("role-based security matrix", () => {
     await assertFails(getDoc(doc(db("head"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertFails(getDoc(doc(db("viewer"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertFails(getDoc(doc(db("companyViewer"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
+    await assertFails(getDoc(doc(db("companyViewer"), "financial_summaries", "USD_2026-12_company")));
     await assertFails(getDoc(doc(db("head"), "employees", "emp-01")));
     await assertFails(getDoc(doc(db("viewer"), "employees", "emp-01")));
     await assertFails(getDoc(doc(db("head"), "employee_allocations", "emp-01_2026-12")));

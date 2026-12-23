@@ -89,7 +89,7 @@ function marketingLinePayload(next: MarketingCostRecord, slice: MarketingCostRec
     categoryId: next.categoryId,
     name: next.name,
     amountMinor: slice.amountMinor,
-    totalAmountMinor: next.amountMinor,
+    totalAmountMinor: slice.amountMinor,
     currency: next.currency,
     transactionDate: next.transactionDate,
     financialPeriod: next.financialPeriod,

@@ -22,7 +22,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { ROLE_LABEL } from "@/lib/labels";
-import { canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, hasCompanyAccess } from "@/lib/permissions";
+import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, hasCompanyAccess } from "@/lib/permissions";
 import { sortProductsByCode } from "@/lib/product-sort";
 import { ensureOpenReportingMonth, listProducts } from "@/services/api";
 import { cn } from "@/lib/utils";
@@ -59,7 +59,7 @@ export function AppShell() {
   const { currency, period, productId, setCurrency, setPeriod, setProductId, headerAction } = useFilters();
   const [open, setOpen] = useState(false);
   const location = useLocation();
-  const products = useQuery({ queryKey: ["products"], queryFn: listProducts, enabled: !!profile });
+  const products = useQuery({ queryKey: ["products", accessScopeKey(profile)], queryFn: listProducts, enabled: !!profile });
   const meta = META[location.pathname] ?? META["/"];
   const company = profile ? hasCompanyAccess(profile) : false;
   const visible = useMemo(() => {

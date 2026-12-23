@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Dry-run by default. Rewrites historical product-readable lines so:
- * - expense_lines / infrastructure_lines store totalAmountMinor = amountMinor
+ * - expense_lines / infrastructure_lines / marketing_cost_lines store totalAmountMinor = amountMinor
  * - employee_cost_lines drop percentBps
  *
  * Production writes are refused. Emulator apply requires FIRESTORE_EMULATOR_HOST.
@@ -133,9 +133,10 @@ async function scanEmployeeLines() {
 
 const expense = await scanLines("expense_lines", "expenses", "expenseId");
 const infrastructure = await scanLines("infrastructure_lines", "infrastructure_costs", "infrastructureId");
+const marketing = await scanLines("marketing_cost_lines", "marketing_costs", "marketingCostId");
 const employees = await scanEmployeeLines();
-const affected = [...expense.affected, ...infrastructure.affected, ...employees.affected];
-const inconsistencies = [...expense.inconsistencies, ...infrastructure.inconsistencies];
+const affected = [...expense.affected, ...infrastructure.affected, ...marketing.affected, ...employees.affected];
+const inconsistencies = [...expense.inconsistencies, ...infrastructure.inconsistencies, ...marketing.inconsistencies];
 
 console.log(JSON.stringify({
   mode: apply ? "apply-emulator" : productionReadOnly ? "production-read-only" : "dry-run",
@@ -145,6 +146,7 @@ console.log(JSON.stringify({
   totals: {
     expense_lines: expense.total,
     infrastructure_lines: infrastructure.total,
+    marketing_cost_lines: marketing.total,
     employee_cost_lines: employees.total,
     documentsRequiringUpdates: affected.length,
     parentInconsistencies: inconsistencies.length,

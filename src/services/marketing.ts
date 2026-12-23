@@ -14,9 +14,9 @@ import { defaultMarketingCategories, normalizeMarketingChannel } from "@shared/m
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeCostType, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, planRecurringFutureUpdate, recurringOccurrenceId, seriesFromExpense, seriesTemplateFromExpense } from "@shared/recurring-expenses";
 import { currentPeriod } from "@shared/periods";
 import type { Category, MarketingCostLine, MarketingCostRecord, UserProfile } from "@shared/types";
-import { auth, database } from "@/lib/firebase";
+import { database } from "@/lib/firebase";
 import { slugify } from "@/lib/utils";
-import { importWrittenCount, newId, recomputePeriod } from "@/services/api";
+import { currentProfile, importWrittenCount, newId, recomputePeriod, requireAssignedWriter } from "@/services/api";
 
 export { importWrittenCount, newId };
 
@@ -27,16 +27,6 @@ function rows<T extends { id: string }>(snap: { docs: { id: string; data: () => 
 async function readFiltered<T extends { id: string }>(name: string, constraints: QueryConstraint[]): Promise<T[]> {
   const snap = await getDocs(query(collection(database(), name), ...constraints));
   return rows<T>(snap);
-}
-
-async function currentProfile(): Promise<UserProfile | null> {
-  const uid = auth?.currentUser?.uid;
-  if (!uid) return null;
-  const snap = await getDoc(doc(database(), "users", uid));
-  if (!snap.exists()) return null;
-  const data = snap.data() as Omit<UserProfile, "id">;
-  if (data.disabled === true) return null;
-  return { id: snap.id, ...data };
 }
 
 function permissionDenied(): never {
@@ -116,10 +106,12 @@ async function loadOwnedParents(ids: string[], profile: UserProfile): Promise<Ma
 
 export async function listMarketingCosts(currency: string, period: string): Promise<MarketingCostRecord[]> {
   const profile = await currentProfile();
-  if (profile?.role === "product_head") {
+  if (!profile) return [];
+  if (profile.role === "product_head") {
     const lines = await listMarketingCostLines(currency, period, profile.productIds);
     return loadOwnedParents(lines.map((line) => line.marketingCostId || line.expenseId), profile);
   }
+  if (profile.role !== "admin" && profile.role !== "hr_finance") return [];
   const items = await readMonth<MarketingCostRecord>("marketing_costs", currency, period);
   return items.map(asMarketing);
 }
@@ -127,8 +119,13 @@ export async function listMarketingCosts(currency: string, period: string): Prom
 const marketingLineReads = new Map<string, Promise<MarketingCostLine[]>>();
 
 export async function listMarketingCostLines(currency: string, period: string, productIds: string[]): Promise<MarketingCostLine[]> {
+  const profile = await currentProfile();
+  if (!profile) return [];
   const ids = [...new Set(productIds)].sort();
-  const key = `${currency}|${period}|${ids.join(",")}`;
+  if (profile.role !== "admin" && profile.role !== "hr_finance" && ids.some((productId) => !profile.productIds.includes(productId))) {
+    permissionDenied();
+  }
+  const key = `${profile.id}|${currency}|${period}|${ids.join(",")}`;
   const cached = marketingLineReads.get(key);
   if (cached) return cached;
   const pending = Promise.all(
@@ -136,6 +133,7 @@ export async function listMarketingCostLines(currency: string, period: string, p
   ).then((groups) => groups.flat().map((line) => ({
     ...line,
     marketingCostId: line.marketingCostId || line.expenseId,
+    totalAmountMinor: line.amountMinor,
     channel: normalizeMarketingChannel(line.channel),
     campaignName: line.campaignName ?? "",
   }))).finally(() => {
@@ -198,7 +196,7 @@ function marketingLines(input: MarketingWrite, payload: Omit<MarketingCostRecord
       categoryId: input.categoryId,
       name: payload.name,
       amountMinor: slice.amountMinor,
-      totalAmountMinor: input.amountMinor,
+      totalAmountMinor: slice.amountMinor,
       currency: input.currency,
       transactionDate: input.transactionDate,
       financialPeriod: input.financialPeriod,
@@ -217,13 +215,23 @@ function withMarketingOccurrence(next: MarketingCostRecord, source: MarketingCos
   return { ...next, channel: source.channel, campaignName: source.campaignName };
 }
 
+async function voidMarketingLine(batch: ReturnType<typeof writeBatch>, lineId: string): Promise<void> {
+  const snap = await getDoc(doc(database(), "marketing_cost_lines", lineId));
+  if (!snap.exists()) return;
+  const amountMinor = snap.data().amountMinor;
+  batch.update(doc(database(), "marketing_cost_lines", lineId), {
+    status: "void",
+    totalAmountMinor: typeof amountMinor === "number" ? amountMinor : snap.data().totalAmountMinor,
+  });
+}
+
 async function writeMarketingDocument(record: MarketingCostRecord, previousLineIds: string[], actor: string, now: string): Promise<void> {
   const payload = marketingPayload(record, actor, now);
   const lines = marketingLines(record, payload);
   const batch = writeBatch(database());
   batch.set(doc(database(), "marketing_costs", record.id), payload);
   for (const oldId of previousLineIds) {
-    if (!lines.some((line) => line.id === oldId)) batch.update(doc(database(), "marketing_cost_lines", oldId), { status: "void" });
+    if (!lines.some((line) => line.id === oldId)) await voidMarketingLine(batch, oldId);
   }
   for (const line of lines) batch.set(doc(database(), "marketing_cost_lines", line.id), line.data);
   await batch.commit();
@@ -232,7 +240,7 @@ async function writeMarketingDocument(record: MarketingCostRecord, previousLineI
 async function voidMarketingDocument(record: MarketingCostRecord, now: string): Promise<void> {
   const batch = writeBatch(database());
   batch.update(doc(database(), "marketing_costs", record.id), { status: "void", updatedAt: now });
-  for (const lineId of record.lineIds ?? []) batch.update(doc(database(), "marketing_cost_lines", lineId), { status: "void" });
+  for (const lineId of record.lineIds ?? []) await voidMarketingLine(batch, lineId);
   await batch.commit();
 }
 
@@ -362,6 +370,7 @@ async function recurringSources(currency: string, period: string, profile: UserP
 export async function ensureRecurringMarketingCosts(currency: string, period: string): Promise<number> {
   const profile = await currentProfile();
   if (!profile || (profile.role !== "admin" && profile.role !== "hr_finance" && profile.role !== "product_head")) return 0;
+  if (profile.role === "product_head" && profile.productIds.length === 0) return 0;
   const through = period > currentPeriod() ? period : currentPeriod();
   const sources = await recurringSources(currency, through, profile).catch(() => []);
   const now = new Date().toISOString();
@@ -382,6 +391,7 @@ export async function ensureRecurringMarketingCosts(currency: string, period: st
         ? occurrenceFromSeries(source, existing, existing.createdBy || profile.id, now)
         : buildRecurringOccurrence(source, target, profile.id, now);
       const next = withMarketingOccurrence(built as MarketingCostRecord, source);
+      await requireAssignedWriter(next.productIds ?? source.productIds ?? []);
       await writeMarketingDocument(next, existing?.lineIds ?? [], profile.id, now);
       created += 1;
     }
@@ -390,6 +400,7 @@ export async function ensureRecurringMarketingCosts(currency: string, period: st
 }
 
 export async function saveMarketingCost(input: MarketingWrite & { applyScope?: "month" | "future" | "copy" }, actor: string): Promise<void> {
+  await requireAssignedWriter(input.allocations.map((slice) => slice.productId));
   const now = new Date().toISOString();
   const applyScope = input.applyScope ?? "month";
   const costType = normalizeCostType(input.costType);
@@ -397,6 +408,7 @@ export async function saveMarketingCost(input: MarketingWrite & { applyScope?: "
   const draft: MarketingWrite = { ...input, monthOverride: monthOverride || input.monthOverride === true };
   const existingSnap = await getDoc(doc(database(), "marketing_costs", input.id));
   const existing = existingSnap.exists() ? asMarketing({ id: existingSnap.id, ...(existingSnap.data() as Omit<MarketingCostRecord, "id">) }) : null;
+  if (existing) await requireAssignedWriter(existing.productIds ?? []);
   const previousCurrency = existing?.currency ?? input.currency;
   const previousPeriod = existing?.financialPeriod ?? input.financialPeriod;
   if (costType === "recurring" && applyScope === "future") {
@@ -441,6 +453,7 @@ export async function saveMarketingCost(input: MarketingWrite & { applyScope?: "
 }
 
 export async function setMarketingRecurrenceStatus(record: MarketingCostRecord, status: "active" | "paused" | "stopped", actor: string): Promise<void> {
+  await requireAssignedWriter(record.productIds ?? []);
   const sourceId = record.recurringSourceId || record.id;
   const now = new Date().toISOString();
   const sourceSnap = await getDoc(doc(database(), "marketing_costs", sourceId));
@@ -456,10 +469,11 @@ export async function setMarketingRecurrenceStatus(record: MarketingCostRecord, 
 }
 
 export async function voidMarketingCost(record: MarketingCostRecord): Promise<void> {
+  await requireAssignedWriter(record.productIds ?? []);
   const batch = writeBatch(database());
   const updatedAt = new Date().toISOString();
   batch.update(doc(database(), "marketing_costs", record.id), { status: "void", updatedAt });
-  for (const lineId of record.lineIds) batch.update(doc(database(), "marketing_cost_lines", lineId), { status: "void" });
+  for (const lineId of record.lineIds) await voidMarketingLine(batch, lineId);
   await batch.commit();
   await recomputePeriod(record.currency, record.financialPeriod);
 }
@@ -470,6 +484,7 @@ function importWriteError(error: unknown, written: number): Error {
 }
 
 export async function importMarketingCostRecords(records: Omit<MarketingCostRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds">[], actor: string): Promise<number> {
+  for (const record of records) await requireAssignedWriter(record.allocations.map((slice) => slice.productId));
   const now = new Date().toISOString();
   let written = 0;
   let pendingRecords = 0;
@@ -532,7 +547,7 @@ export async function importMarketingCostRecords(records: Omit<MarketingCostReco
           categoryId: input.categoryId,
           name: payload.name,
           amountMinor: slice.amountMinor,
-          totalAmountMinor: input.amountMinor,
+          totalAmountMinor: slice.amountMinor,
           currency: input.currency,
           transactionDate: input.transactionDate,
           financialPeriod: input.financialPeriod,

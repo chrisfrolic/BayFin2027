@@ -243,18 +243,21 @@ describe("product employee cost access", () => {
   });
 
   it("lets viewers read assigned product totals without named employee shares", async () => {
-    await assertSucceeds(getDoc(doc(db("viewer"), "financial_summaries", "USD_2026-12_company")));
+    await assertFails(getDoc(doc(db("viewer"), "financial_summaries", "USD_2026-12_company")));
+    await assertFails(getDoc(doc(db("viewer"), "financial_summaries", "USD_2026-12_bayengage")));
     await assertFails(getDoc(doc(db("viewer"), "employees", "emp-01")));
     await assertFails(getDoc(doc(db("viewer"), "employee_allocations", "emp-01_2026-12")));
     await assertFails(getDoc(doc(db("viewer"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
     await assertFails(getDoc(doc(db("viewer"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertFails(getDocs(collection(db("viewer"), "infrastructure_costs")));
-    await assertSucceeds(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayengage")));
-    await assertSucceeds(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayreviews")));
+    await assertFails(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayengage")));
+    await assertFails(getDoc(doc(db("viewer"), "infrastructure_lines", "infra-01_bayreviews")));
     await assertFails(getDoc(doc(db("assigned"), "employee_cost_lines", "emp-01_2026-12_bayengage")));
     await assertFails(getDoc(doc(db("assigned"), "employee_cost_lines", "emp-01_2026-12_bayreviews")));
     await assertFails(getDoc(doc(db("assigned"), "employees", "emp-01")));
     await assertFails(getDocs(collection(db("assigned"), "employee_cost_lines")));
+    await assertSucceeds(getDoc(doc(db("assigned"), "financial_summaries", "USD_2026-12_bayengage")));
+    await assertFails(getDoc(doc(db("assigned"), "financial_summaries", "USD_2026-12_company")));
     await assertSucceeds(getDoc(doc(db("assigned"), "infrastructure_lines", "infra-01_bayengage")));
     await assertFails(getDoc(doc(db("assigned"), "infrastructure_lines", "infra-01_bayreviews")));
     await assertFails(getDoc(doc(db("assigned"), "infrastructure_costs", "infra-01")));

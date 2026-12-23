@@ -157,7 +157,10 @@ export default function RevenuePage() {
     let skipped = 0;
     try {
       const currencies = [...new Set(parsedImport.records.map((row) => row.currency))];
-      const existing = (await Promise.all(currencies.map((item) => listRevenue(item, period, { company: true, productIds: [] })))).flat();
+      const importScope = company
+        ? { company: true, productIds: [] as string[] }
+        : { company: false, productIds: profile.productIds };
+      const existing = (await Promise.all(currencies.map((item) => listRevenue(item, period, importScope)))).flat();
       const fresh: Omit<RevenueRecord, "updatedAt">[] = [];
       const seen = new Set(existing.map((record) => revenueImportKey(record)));
       for (const row of parsedImport.records) {
