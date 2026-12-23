@@ -1,14 +1,14 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Server } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
-import { formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
-import { periodLabel } from "@shared/periods";
+import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "@shared/money";
+import { periodLabel, previousPeriod } from "@shared/periods";
 import { CURRENCIES, INFRA_CATEGORIES, type AllocationMethod, type InfraCategory, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
-import { KpiCard } from "@/components/kpi-card";
+import { KpiInfo } from "@/components/kpi-card";
+import { DonutChart } from "@/components/charts";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/st
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
+import { infrastructureKpiTooltips } from "@/lib/kpi-tooltips";
 import { INFRA_LABEL } from "@/lib/labels";
 import { canViewCompanyInfrastructure, canWriteInfrastructure, hasCompanyAccess, infrastructureLineProductIds, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
@@ -66,16 +67,24 @@ export default function InfrastructurePage() {
   const visibleProductIds = (products.data ?? []).map((product) => product.id);
   const lineProductIds = profile ? infrastructureLineProductIds(profile, productId, visibleProductIds) : [];
   const records = useQuery({ queryKey: ["infra", currency, period], enabled: !!profile && (companyBills || productHead), queryFn: () => listInfrastructure(currency, period) });
+  const previousRecords = useQuery({ queryKey: ["infra", currency, previousPeriod(period)], enabled: !!profile && companyBills, queryFn: () => listInfrastructure(currency, previousPeriod(period)) });
   const lines = useQuery({
     queryKey: ["infra-lines", currency, period, productId, lineProductIds.join("|")],
     enabled: !!profile && !companyBills && (productId !== "all" || lineProductIds.length > 0 || products.isFetched),
     queryFn: () => listInfrastructureLines(currency, period, lineProductIds),
+  });
+  const previousLines = useQuery({
+    queryKey: ["infra-lines", currency, previousPeriod(period), productId, lineProductIds.join("|")],
+    enabled: !!profile && !companyBills && (productId !== "all" || lineProductIds.length > 0 || products.isFetched),
+    queryFn: () => listInfrastructureLines(currency, previousPeriod(period), lineProductIds),
   });
   const summary = useQuery({ queryKey: ["summary", currency, period, "weights"], enabled: open && companyBills, queryFn: () => getSummary(currency, period, null) });
   const form = useForm({ resolver: zodResolver(schema) });
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
   const postedParents = (records.data ?? []).filter((record) => record.status === "posted");
   const postedLines = (lines.data ?? []).filter((record) => record.status === "posted");
+  const previousParents = (previousRecords.data ?? []).filter((record) => record.status === "posted");
+  const previousPostedLines = (previousLines.data ?? []).filter((record) => record.status === "posted");
   const tableRows = useMemo(
     () => buildRows({
       companyBills,
@@ -88,11 +97,22 @@ export default function InfrastructurePage() {
     [companyBills, productHead, companyLineView, productId, records.data, lines.data],
   );
   const filtered = tableRows.filter((record) => matchesSearch(record, search, productName));
-  const totalAmountMinor = companyBills && productId === "all"
-    ? postedParents.reduce((sum, record) => sum + record.amountMinor, 0)
-    : companyBills
-      ? postedParents.reduce((sum, record) => sum + allocatedAmount(record, productId), 0)
-      : postedLines.reduce((sum, record) => sum + record.amountMinor, 0);
+  const analysisRows = scopedInfraRows(companyBills, productId, postedParents, postedLines);
+  const totalAmountMinor = analysisRows.reduce((sum, record) => sum + record.amountMinor, 0);
+  const previousTotal = scopedInfraRows(companyBills, productId, previousParents, previousPostedLines).reduce((sum, record) => sum + record.amountMinor, 0);
+  const recurringTotal = 0;
+  const oneTimeTotal = totalAmountMinor;
+  const categorySpend = new Map<string, number>();
+  const productSpend = new Map<string, number>();
+  for (const record of analysisRows) {
+    addAmount(categorySpend, record.infraCategory, record.amountMinor);
+    if (record.allocations.length > 0) {
+      for (const slice of record.allocations) {
+        if (productId !== "all" && slice.productId !== productId) continue;
+        addAmount(productSpend, slice.productId, slice.amountMinor);
+      }
+    }
+  }
   const exportRows = filtered.map((record) => ({
     Date: record.transactionDate,
     Name: record.name,
@@ -168,21 +188,38 @@ export default function InfrastructurePage() {
   }
 
   if (!profile) return null;
-  if (products.isLoading || ((companyBills || productHead) && records.isLoading) || (!companyBills && lines.isLoading)) return <LoadingBlock />;
-  if (records.error || lines.error) return <ErrorNote message={errorMessage(records.error ?? lines.error)} />;
+  if (products.isLoading || ((companyBills || productHead) && records.isLoading) || (!companyBills && lines.isLoading) || (companyBills ? previousRecords.isLoading : previousLines.isLoading)) return <LoadingBlock />;
+  if (records.error || lines.error || previousRecords.error || previousLines.error) return <ErrorNote message={errorMessage(records.error ?? lines.error ?? previousRecords.error ?? previousLines.error)} />;
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
   const pageRows = filtered.slice(page * 25, page * 25 + 25);
+  const growth = percentChangeBps(totalAmountMinor, previousTotal);
+  const categoryName = (id: string) => INFRA_LABEL[id as InfraCategory] ?? id;
 
   return (
     <div className="space-y-4">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <Stat label="Total Infrastructure Costs" value={formatMoney(totalAmountMinor, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.total} />
+        <Stat label="Current Month Infrastructure Costs" value={formatMoney(totalAmountMinor, currency)} hint={`vs ${formatMoney(previousTotal, currency)} in ${periodLabel(previousPeriod(period))}`} tooltip={infrastructureKpiTooltips.current} />
+        <Stat label="Previous Month Infrastructure Costs" value={formatMoney(previousTotal, currency)} hint={periodLabel(previousPeriod(period))} tooltip={infrastructureKpiTooltips.previous} />
+        <Stat label="Infrastructure Cost Growth" value={growth == null ? "—" : `${growth > 0 ? "+" : ""}${(growth / 100).toFixed(1)}%`} hint={`vs ${periodLabel(previousPeriod(period))}`} tooltip={infrastructureKpiTooltips.growth} />
+        <Stat label="Recurring Infrastructure Costs" value={formatMoney(recurringTotal, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.recurring} />
+        <Stat label="One-Time Infrastructure Costs" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.oneTime} />
+      </section>
+
+      <section className="grid gap-4 xl:grid-cols-2">
+        <Panel title="Infrastructure Costs by Category">
+          {categorySpend.size === 0 ? <EmptyState title="No category spend" body="Posted infrastructure costs appear here after they are saved." /> : <DonutChart slices={slicesFrom(categorySpend, categoryName)} currency={currency} onSelect={() => undefined} />}
+        </Panel>
+        <Panel title="Infrastructure Costs by Product">
+          {productSpend.size === 0 ? <EmptyState title="No product allocation" body="Allocated infrastructure costs appear here for the selected month." /> : <DonutChart slices={slicesFrom(productSpend, productName)} currency={currency} onSelect={() => undefined} />}
+        </Panel>
+      </section>
+
       <div className="flex flex-wrap items-center gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search infrastructure" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-infrastructure-${period}.csv`, exportRows)}>Export CSV</Button>
         {writable ? <Button onClick={() => start()}>Add infrastructure cost</Button> : <span className="text-sm text-[#667085]">Read only</span>}
       </div>
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <KpiCard label="Total Amount" value={formatMoney(totalAmountMinor, currency)} icon={<Server className="size-4" />} tone="teal" />
-      </section>
       {filtered.length === 0 ? <EmptyState title={`No infrastructure costs for ${periodLabel(period)}`} body={writable ? "Add AWS, Firebase, hosting, and other platform costs, then allocate them across products." : "Allocated infrastructure shares for the selected product scope will appear here."} /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[860px] text-sm">
@@ -295,6 +332,61 @@ function parentRow(record: InfrastructureCost, productId: string): InfraRow {
 
 function allocatedAmount(record: InfrastructureCost, productId: string): number {
   return record.allocations.find((slice) => slice.productId === productId)?.amountMinor ?? 0;
+}
+
+function scopedInfraRows(companyBills: boolean, productId: string, parents: InfrastructureCost[], lines: InfrastructureLine[]): { infraCategory: InfraCategory; amountMinor: number; allocations: { productId: string; amountMinor: number }[] }[] {
+  if (companyBills && productId === "all") {
+    return parents.map((record) => ({
+      infraCategory: record.infraCategory,
+      amountMinor: record.amountMinor,
+      allocations: record.allocations.map((slice) => ({ productId: slice.productId, amountMinor: slice.amountMinor })),
+    }));
+  }
+  if (companyBills) {
+    return parents
+      .filter((record) => record.productIds.includes(productId) || record.allocations.some((slice) => slice.productId === productId))
+      .map((record) => ({
+        infraCategory: record.infraCategory,
+        amountMinor: allocatedAmount(record, productId),
+        allocations: record.allocations.filter((slice) => slice.productId === productId).map((slice) => ({ productId: slice.productId, amountMinor: slice.amountMinor })),
+      }))
+      .filter((record) => record.amountMinor !== 0);
+  }
+  return lines.map((record) => ({
+    infraCategory: record.infraCategory,
+    amountMinor: record.amountMinor,
+    allocations: [{ productId: record.productId, amountMinor: record.amountMinor }],
+  }));
+}
+
+function addAmount(map: Map<string, number>, key: string, amount: number) {
+  map.set(key, (map.get(key) ?? 0) + amount);
+}
+
+function slicesFrom(map: Map<string, number>, label: (id: string) => string) {
+  return [...map.entries()].filter(([, amount]) => amount !== 0).sort((a, b) => b[1] - a[1]).map(([id, amountMinor]) => ({ id, label: label(id), amountMinor }));
+}
+
+function Stat({ label, value, hint, tooltip }: { label: string; value: string; hint: string; tooltip: string }) {
+  return (
+    <article className="rounded-2xl border border-[#E6E8EF] bg-white px-4 py-3">
+      <div className="flex items-start gap-1">
+        <p className="text-xs font-medium text-[#667085]">{label}</p>
+        <KpiInfo label={label} tooltip={tooltip} />
+      </div>
+      <p className="mt-1 text-xl font-semibold tabular-nums text-[#12141A]">{value}</p>
+      <p className="mt-1 text-xs text-[#98A2B3]">{hint}</p>
+    </article>
+  );
+}
+
+function Panel({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
+      <h2 className="mb-3 font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
 }
 
 function groupLines(lines: InfrastructureLine[], productId: string, derivePercent: boolean): InfraRow[] {

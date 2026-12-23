@@ -46,6 +46,30 @@ export const workspaceKpiTooltips: Record<
   margin: "(Net contribution ÷ Product revenue) × 100",
 };
 
+export const expenseKpiTooltips: Record<
+  "total" | "current" | "previous" | "growth" | "recurring" | "oneTime",
+  KpiTooltipCopy
+> = {
+  total: "Posted expenses for the selected month",
+  current: "Posted expenses for the selected month",
+  previous: "Posted expenses for the previous month",
+  growth: "((Current month expenses − Previous month expenses) ÷ Previous month expenses) × 100",
+  recurring: "Posted recurring expenses for the selected month",
+  oneTime: "Posted one-time expenses for the selected month",
+};
+
+export const infrastructureKpiTooltips: Record<
+  "total" | "current" | "previous" | "growth" | "recurring" | "oneTime",
+  KpiTooltipCopy
+> = {
+  total: "Posted infrastructure costs for the selected month",
+  current: "Posted infrastructure costs for the selected month",
+  previous: "Posted infrastructure costs for the previous month",
+  growth: "((Current month infrastructure costs − Previous month infrastructure costs) ÷ Previous month infrastructure costs) × 100",
+  recurring: "Infrastructure costs are not recorded as recurring, so this total is zero",
+  oneTime: "Posted infrastructure costs for the selected month",
+};
+
 export const marketingKpiTooltips: Record<
   "total" | "current" | "previous" | "growth" | "recurring" | "oneTime",
   KpiTooltipCopy

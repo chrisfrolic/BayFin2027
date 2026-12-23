@@ -6,12 +6,12 @@ import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "@shared/money";
 import { MARKETING_TEMPLATE_ROWS, marketingImportKey, parseMarketingImportRows } from "@shared/finance-import";
 import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-expenses";
-import { periodLabel, periodsEnding, previousPeriod } from "@shared/periods";
+import { periodLabel, previousPeriod } from "@shared/periods";
 import { COST_TYPES, CURRENCIES, MARKETING_CHANNELS, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseType, type MarketingCostRecord, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
 import { KpiInfo } from "@/components/kpi-card";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
-import { AmountBars, DonutChart } from "@/components/charts";
+import { DonutChart } from "@/components/charts";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -78,23 +78,6 @@ export default function MarketingCostsPage() {
   const usingParents = company && productId === "all";
   const costs = useQuery({ queryKey: ["marketing-costs", currency, period], enabled: !!profile && (usingParents || productHead), queryFn: () => listMarketingCosts(currency, period) });
   const previousCosts = useQuery({ queryKey: ["marketing-costs", currency, previousPeriod(period)], enabled: !!profile && (usingParents || productHead), queryFn: () => listMarketingCosts(currency, previousPeriod(period)) });
-  const trendPeriods = periodsEnding(period, 12);
-  const trend = useQuery({
-    queryKey: ["marketing-costs-trend", currency, trendPeriods.join("|"), productId, profile?.productIds.join("|")],
-    enabled: !!profile,
-    queryFn: async () => Promise.all(trendPeriods.map(async (item) => {
-      if (usingParents) {
-        const records = await listMarketingCosts(currency, item);
-        return records.filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId))).reduce((sum, record) => {
-          if (productId === "all") return sum + record.amountMinor;
-          return sum + (record.allocations.find((slice) => slice.productId === productId)?.amountMinor ?? 0);
-        }, 0);
-      }
-      const ids = productId === "all" ? profile?.productIds ?? [] : [productId];
-      const lines = await listMarketingCostLines(currency, item, ids);
-      return lines.filter((line) => line.status === "posted").reduce((sum, line) => sum + line.amountMinor, 0);
-    })),
-  });
   const lines = useQuery({
     queryKey: ["marketing-cost-lines", currency, period, productId, profile?.productIds.join("|")],
     enabled: !!profile && !usingParents,
@@ -182,10 +165,8 @@ export default function MarketingCostsPage() {
   const oneTimeTotal = currentTotal - recurringTotal;
   const categorySpend = new Map<string, number>();
   const productSpend = new Map<string, number>();
-  const channelSpend = new Map<string, number>();
   for (const record of analysisRows) {
     addAmount(categorySpend, record.categoryId, record.amountMinor);
-    addAmount(channelSpend, record.channel ?? "other", record.amountMinor);
     if ("allocations" in record && record.allocations.length > 0) {
       for (const slice of record.allocations) {
         if (productId !== "all" && slice.productId !== productId) continue;
@@ -403,15 +384,6 @@ export default function MarketingCostsPage() {
         </Panel>
         <Panel title="Marketing spend by product">
           {productSpend.size === 0 ? <EmptyState title="No product allocation" body="Allocated marketing costs appear here for the selected month." /> : <DonutChart slices={slicesFrom(productSpend, productName)} currency={currency} onSelect={() => undefined} />}
-        </Panel>
-        <Panel title="Monthly marketing spend trend">
-          <AmountBars points={trendPeriods.map((item, index) => ({ period: item, amountMinor: trend.data?.[index] ?? 0 }))} currency={currency} name="Marketing spend" />
-        </Panel>
-        <Panel title="Marketing channel breakdown">
-          {channelSpend.size === 0 ? <EmptyState title="No channel spend" body="Channel totals use saved marketing cost records." /> : <DonutChart slices={slicesFrom(channelSpend, (id) => MARKETING_CHANNEL_LABEL[id as keyof typeof MARKETING_CHANNEL_LABEL] ?? id)} currency={currency} onSelect={() => undefined} />}
-        </Panel>
-        <Panel title="Recurring vs one-time costs">
-          {currentTotal === 0 ? <EmptyState title="No marketing costs" body="Recurring and one-time totals appear after costs are posted." /> : <DonutChart slices={[{ id: "recurring", label: "Recurring", amountMinor: recurringTotal }, { id: "one_time", label: "One Time", amountMinor: oneTimeTotal }].filter((slice) => slice.amountMinor !== 0)} currency={currency} onSelect={() => undefined} />}
         </Panel>
       </section>
 

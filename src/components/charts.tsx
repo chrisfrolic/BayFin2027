@@ -421,7 +421,14 @@ export function DonutChart({
                 <Cell key={slice.id} fill={CHART_COLORS[index % CHART_COLORS.length]} opacity={!activeId || activeId === slice.id ? 1 : 0.35} className={onSelect ? "cursor-pointer" : undefined} />
               ))}
             </Pie>
-            <Tooltip formatter={(value, name) => [formatMoney(Number(value ?? 0), currency), String(name)]} contentStyle={tooltipStyle} />
+            <Tooltip
+              formatter={(value, name) => {
+                const amount = Number(value ?? 0);
+                const share = total === 0 ? null : Math.round((amount * 1000) / total) / 10;
+                return [`${formatMoney(amount, currency)}${share == null ? "" : ` · ${share.toFixed(1)}%`}`, String(name)];
+              }}
+              contentStyle={tooltipStyle}
+            />
           </PieChart>
         </ResponsiveContainer>
         <div className="pointer-events-none absolute inset-0 grid place-items-center text-center">

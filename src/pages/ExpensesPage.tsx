@@ -1,15 +1,16 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Receipt } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { formatMoney, minorToInput, parseMoneyToMinor } from "@shared/money";
+import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "@shared/money";
 import { EXPENSE_TEMPLATE_ROWS, expenseImportKey, parseExpenseImportRows } from "@shared/finance-import";
 import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-expenses";
+import { periodLabel, previousPeriod } from "@shared/periods";
 import { ALLOCATION_METHODS, COST_TYPES, CURRENCIES, EXPENSE_TYPES, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseLine, type ExpenseRecord, type ExpenseType, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
-import { KpiCard } from "@/components/kpi-card";
+import { KpiInfo } from "@/components/kpi-card";
+import { DonutChart } from "@/components/charts";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/st
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
+import { expenseKpiTooltips } from "@/lib/kpi-tooltips";
 import { ALLOCATION_LABEL, COST_TYPE_LABEL, EXPENSE_TYPE_LABEL, RECURRENCE_STATUS_LABEL } from "@/lib/labels";
 import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
@@ -76,10 +78,16 @@ export default function ExpensesPage() {
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
   const expenses = useQuery({ queryKey: ["expenses", currency, period], enabled: !!profile && (company || productHead), queryFn: () => listExpenses(currency, period) });
+  const previousExpenses = useQuery({ queryKey: ["expenses", currency, previousPeriod(period)], enabled: !!profile && company, queryFn: () => listExpenses(currency, previousPeriod(period)) });
   const lines = useQuery({
     queryKey: ["expense-lines", currency, period, productId, profile?.productIds.join("|")],
     enabled: !!profile && !company,
     queryFn: () => listExpenseLines(currency, period, productId === "all" ? profile?.productIds ?? [] : [productId]),
+  });
+  const previousLines = useQuery({
+    queryKey: ["expense-lines", currency, previousPeriod(period), productId, profile?.productIds.join("|")],
+    enabled: !!profile && !company,
+    queryFn: () => listExpenseLines(currency, previousPeriod(period), productId === "all" ? profile?.productIds ?? [] : [productId]),
   });
   const form = useForm({ resolver: zodResolver(schema), defaultValues: { expenseType: "direct" as ExpenseType, costType: "one_time" as CostType, currency, financialPeriod: period, name: "", categoryId: "", amount: "", transactionDate: "", vendor: "", description: "", notes: "", recurrenceStartMonth: period, recurrenceEndDate: "", recurrenceStatus: "active" as RecurrenceStatus } });
   const watchedCostType = form.watch("costType");
@@ -92,6 +100,8 @@ export default function ExpensesPage() {
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
   const postedParents = (expenses.data ?? []).filter((record) => record.status === "posted");
   const postedLines = (lines.data ?? []).filter((record) => record.status === "posted");
+  const previousParents = (previousExpenses.data ?? []).filter((record) => record.status === "posted");
+  const previousPostedLines = (previousLines.data ?? []).filter((record) => record.status === "posted");
   const tableRows = useMemo(
     () => buildRows({ company, productHead, productId, parents: postedParents, lines: postedLines }),
     [company, productHead, productId, expenses.data, lines.data],
@@ -99,11 +109,24 @@ export default function ExpensesPage() {
   const filtered = tableRows.filter((record) => matchesSearch(record, search, categoryName, productName));
   const pageCount = Math.max(1, Math.ceil(filtered.length / 25));
   const visible = filtered.slice(page * 25, page * 25 + 25);
-  const totalAmountMinor = company && productId === "all"
-    ? postedParents.reduce((sum, record) => sum + record.amountMinor, 0)
-    : company
-      ? postedParents.reduce((sum, record) => sum + allocatedAmount(record, productId), 0)
-      : postedLines.reduce((sum, record) => sum + record.amountMinor, 0);
+  const analysisRows = scopedExpenseRows(company, productId, postedParents, postedLines);
+  const totalAmountMinor = analysisRows.reduce((sum, record) => sum + record.amountMinor, 0);
+  const previousTotal = scopedExpenseRows(company, productId, previousParents, previousPostedLines).reduce((sum, record) => sum + record.amountMinor, 0);
+  const recurringTotal = analysisRows.filter((record) => normalizeCostType(record.costType) === "recurring").reduce((sum, record) => sum + record.amountMinor, 0);
+  const oneTimeTotal = totalAmountMinor - recurringTotal;
+  const categorySpend = new Map<string, number>();
+  const productSpend = new Map<string, number>();
+  for (const record of analysisRows) {
+    addAmount(categorySpend, record.categoryId, record.amountMinor);
+    if (record.allocations.length > 0) {
+      for (const slice of record.allocations) {
+        if (productId !== "all" && slice.productId !== productId) continue;
+        addAmount(productSpend, slice.productId, slice.amountMinor);
+      }
+    } else if (record.productId) {
+      addAmount(productSpend, record.productId, record.amountMinor);
+    }
+  }
   const exportRows = filtered.map((record) => ({
     Date: record.transactionDate,
     Name: record.name,
@@ -283,16 +306,35 @@ export default function ExpensesPage() {
   }
 
   if (!profile) return null;
-  if ((company || productHead ? expenses.isLoading || (productHead && lines.isLoading) : lines.isLoading)) return <LoadingBlock label="Loading expenses…" />;
-  if (expenses.error || lines.error) return <ErrorNote message={errorMessage(expenses.error ?? lines.error)} />;
+  if ((company || productHead ? expenses.isLoading || (productHead && lines.isLoading) : lines.isLoading) || (company ? previousExpenses.isLoading : previousLines.isLoading) || categories.isLoading) return <LoadingBlock label="Loading expenses…" />;
+  if (expenses.error || lines.error || previousExpenses.error || previousLines.error || categories.error) return <ErrorNote message={errorMessage(expenses.error ?? lines.error ?? previousExpenses.error ?? previousLines.error ?? categories.error)} />;
   if (!company && !productHead && (profile.productIds.length === 0) && productId === "all") {
     return <EmptyState title="No assigned products" body="Expenses appear here after products are assigned to this account." />;
   }
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
   const payrollWarning = /employee/i.test(categoryName(watchedCategory));
+  const growth = percentChangeBps(totalAmountMinor, previousTotal);
 
   return (
     <div className="space-y-4">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <Stat label="Total Expenses" value={formatMoney(totalAmountMinor, currency)} hint={periodLabel(period)} tooltip={expenseKpiTooltips.total} />
+        <Stat label="Current Month Expenses" value={formatMoney(totalAmountMinor, currency)} hint={`vs ${formatMoney(previousTotal, currency)} in ${periodLabel(previousPeriod(period))}`} tooltip={expenseKpiTooltips.current} />
+        <Stat label="Previous Month Expenses" value={formatMoney(previousTotal, currency)} hint={periodLabel(previousPeriod(period))} tooltip={expenseKpiTooltips.previous} />
+        <Stat label="Expense Growth" value={growth == null ? "—" : `${growth > 0 ? "+" : ""}${(growth / 100).toFixed(1)}%`} hint={`vs ${periodLabel(previousPeriod(period))}`} tooltip={expenseKpiTooltips.growth} />
+        <Stat label="Recurring Expenses" value={formatMoney(recurringTotal, currency)} hint={periodLabel(period)} tooltip={expenseKpiTooltips.recurring} />
+        <Stat label="One-Time Expenses" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={expenseKpiTooltips.oneTime} />
+      </section>
+
+      <section className="grid gap-4 xl:grid-cols-2">
+        <Panel title="Expenses by Category">
+          {categorySpend.size === 0 ? <EmptyState title="No category spend" body="Posted expenses appear here after they are saved." /> : <DonutChart slices={slicesFrom(categorySpend, categoryName)} currency={currency} onSelect={() => undefined} />}
+        </Panel>
+        <Panel title="Expenses by Product">
+          {productSpend.size === 0 ? <EmptyState title="No product allocation" body="Allocated expenses appear here for the selected month." /> : <DonutChart slices={slicesFrom(productSpend, productName)} currency={currency} onSelect={() => undefined} />}
+        </Panel>
+      </section>
+
       <div className="flex flex-wrap items-center gap-2">
         <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search expenses" className={`${controlClass} max-w-xs`} />
         <Button variant="secondary" onClick={() => exportCsv(`bayiq-expenses-${period}.csv`, exportRows)}>Export CSV</Button>
@@ -314,9 +356,6 @@ export default function ExpensesPage() {
         />
       ) : null}
       {importSummary ? <p className="text-sm text-[#667085]">{importSummary}</p> : null}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <KpiCard label="Total Amount" value={formatMoney(totalAmountMinor, currency)} icon={<Receipt className="size-4" />} tone="amber" />
-      </section>
       {visible.length === 0 ? <EmptyState title="No expenses in this month" body="Posted expenses for the selected period appear here." /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[860px] text-sm">
@@ -440,6 +479,67 @@ function parentRow(record: ExpenseRecord, productId: string): ExpenseRow {
 
 function allocatedAmount(record: ExpenseRecord, productId: string): number {
   return record.allocations.find((slice) => slice.productId === productId)?.amountMinor ?? 0;
+}
+
+function scopedExpenseRows(company: boolean, productId: string, parents: ExpenseRecord[], lines: ExpenseLine[]): { categoryId: string; amountMinor: number; costType?: CostType; productId: string | null; allocations: { productId: string; amountMinor: number }[] }[] {
+  if (company && productId === "all") {
+    return parents.map((record) => ({
+      categoryId: record.categoryId,
+      amountMinor: record.amountMinor,
+      costType: record.costType,
+      productId: record.productId,
+      allocations: record.allocations.map((slice) => ({ productId: slice.productId, amountMinor: slice.amountMinor })),
+    }));
+  }
+  if (company) {
+    return parents
+      .filter((record) => record.productIds.includes(productId) || record.allocations.some((slice) => slice.productId === productId))
+      .map((record) => ({
+        categoryId: record.categoryId,
+        amountMinor: allocatedAmount(record, productId),
+        costType: record.costType,
+        productId,
+        allocations: record.allocations.filter((slice) => slice.productId === productId).map((slice) => ({ productId: slice.productId, amountMinor: slice.amountMinor })),
+      }))
+      .filter((record) => record.amountMinor !== 0);
+  }
+  return lines.map((record) => ({
+    categoryId: record.categoryId,
+    amountMinor: record.amountMinor,
+    costType: record.costType,
+    productId: record.productId,
+    allocations: [{ productId: record.productId, amountMinor: record.amountMinor }],
+  }));
+}
+
+function addAmount(map: Map<string, number>, key: string, amount: number) {
+  map.set(key, (map.get(key) ?? 0) + amount);
+}
+
+function slicesFrom(map: Map<string, number>, label: (id: string) => string) {
+  return [...map.entries()].filter(([, amount]) => amount !== 0).sort((a, b) => b[1] - a[1]).map(([id, amountMinor]) => ({ id, label: label(id), amountMinor }));
+}
+
+function Stat({ label, value, hint, tooltip }: { label: string; value: string; hint: string; tooltip: string }) {
+  return (
+    <article className="rounded-2xl border border-[#E6E8EF] bg-white px-4 py-3">
+      <div className="flex items-start gap-1">
+        <p className="text-xs font-medium text-[#667085]">{label}</p>
+        <KpiInfo label={label} tooltip={tooltip} />
+      </div>
+      <p className="mt-1 text-xl font-semibold tabular-nums text-[#12141A]">{value}</p>
+      <p className="mt-1 text-xs text-[#98A2B3]">{hint}</p>
+    </article>
+  );
+}
+
+function Panel({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
+      <h2 className="mb-3 font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
 }
 
 function groupLines(lines: ExpenseLine[], productId: string): ExpenseRow[] {
