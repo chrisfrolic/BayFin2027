@@ -1,4 +1,4 @@
-import type { AllocationMethod, CostType, EmploymentStatus, ExpenseType, InfraCategory, MarketingChannel, ProductStatus, RecurrenceStatus, Role } from "@shared/types";
+import type { AllocationMethod, CostType, EmploymentStatus, ExpenseType, LegacyInfraCategory, MarketingChannel, ProductStatus, RecurrenceStatus, Role } from "@shared/types";
 
 export const ROLE_LABEL: Record<Role, string> = {
   admin: "Admin",
@@ -53,7 +53,7 @@ export const MARKETING_CHANNEL_LABEL: Record<MarketingChannel, string> = {
   other: "Other",
 };
 
-export const INFRA_LABEL: Record<InfraCategory, string> = {
+export const INFRA_LABEL: Record<LegacyInfraCategory, string> = {
   aws: "AWS",
   firebase: "Firebase",
   hosting: "Hosting",
@@ -75,6 +75,8 @@ export function categoryLabel(categoryId: string, names: Map<string, string>): s
 }
 
 export function infraGroup(category: string): "aws" | "firebase" | "hosting" | "other" {
-  if (category === "aws" || category === "firebase" || category === "hosting") return category;
+  if (category === "aws" || category === "aws-services") return "aws";
+  if (category === "firebase" || category === "firebase-services") return "firebase";
+  if (category === "hosting" || category === "cloud-hosting") return "hosting";
   return "other";
 }

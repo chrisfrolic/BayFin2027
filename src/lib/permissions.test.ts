@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UserProfile } from "@shared/types";
-import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canViewAllocationPercent, canViewCommonHeadcount, canViewCompanyInfrastructure, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials, canWriteInfrastructure, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, ownsAssignedProducts } from "./permissions";
+import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canManageAccess, canManageCategories, canViewAllocationPercent, canViewCommonHeadcount, canViewCompanyInfrastructure, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials, canWriteInfrastructure, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, ownsAssignedProducts } from "./permissions";
 import { normalizeRole } from "@shared/types";
 
 function profile(role: UserProfile["role"], productIds: string[], companyAccess = false): UserProfile {
@@ -122,5 +122,13 @@ describe("employee cost summary scope", () => {
     expect(canViewAllocationPercent("hr_finance")).toBe(true);
     expect(canViewAllocationPercent("product_head")).toBe(false);
     expect(canViewAllocationPercent("viewer")).toBe(false);
+  });
+
+  it("keeps category management with Admin", () => {
+    expect(canManageCategories("admin")).toBe(true);
+    expect(canManageAccess("admin")).toBe(true);
+    expect(canManageCategories("hr_finance")).toBe(false);
+    expect(canManageCategories("product_head")).toBe(false);
+    expect(canManageCategories("viewer")).toBe(false);
   });
 });

@@ -127,6 +127,11 @@ export function canManageAccess(role: Role): boolean {
   return role === "admin";
 }
 
+/** Category create, disable, and delete stay with Admin, matching Settings access. */
+export function canManageCategories(role: Role): boolean {
+  return canManageAccess(role);
+}
+
 export function hasCompanyAccess(profile: UserProfile): boolean {
   return profile.role === "admin" || profile.role === "hr_finance";
 }

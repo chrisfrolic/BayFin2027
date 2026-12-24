@@ -10,10 +10,11 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { combineAssigned } from "@/lib/combine";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
+import { infrastructureCategoryLabel, infrastructureCategoryMatches } from "@shared/infrastructure-categories";
 import { categoryLabel, COST_TYPE_LABEL, MARKETING_CHANNEL_LABEL } from "@/lib/labels";
 import { canAccessOperationsModules, canViewCommonHeadcount, canViewCompanyInfrastructure, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
+import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureCategories, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
 import { listMarketingCategories, listMarketingCostLines, listMarketingCosts } from "@/services/marketing";
 import { normalizeCostType } from "@shared/recurring-expenses";
 
@@ -55,13 +56,15 @@ export default function ReportsPage() {
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
   const marketingCategories = useQuery({ queryKey: ["categories", "marketing"], queryFn: listMarketingCategories });
+  const infrastructureCategories = useQuery({ queryKey: ["categories", "infrastructure"], queryFn: listInfrastructureCategories });
   const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
   const marketingNames = useMemo(() => new Map((marketingCategories.data ?? []).map((category) => [category.id, category.name])), [marketingCategories.data]);
+  const infrastructureNames = infrastructureCategories.data ?? [];
   const productName = (id: string) => products.data?.find((item) => item.id === id)?.name ?? id;
   const company = profile ? hasCompanyAccess(profile) : false;
   const periods = useMemo(() => (start <= end ? periodsBetween(start, end) : [end]), [start, end]);
   const data = useQuery({
-    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id, profile?.role, profile?.productIds.join("|"), marketingCategories.data?.length ?? 0],
+    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id, profile?.role, profile?.productIds.join("|"), marketingCategories.data?.length ?? 0, infrastructureCategories.data?.length ?? 0],
     enabled: !!profile,
     queryFn: async (): Promise<Record<string, string>[]> => {
       if (!profile) return [];
@@ -116,11 +119,11 @@ export default function ReportsPage() {
       if (report === "infrastructure") {
         if (canViewCompanyInfrastructure(profile.role)) {
           const groups = await Promise.all(periods.map((item) => listInfrastructure(currency, item)));
-          return groups.flat().filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId)) && (categoryId === "all" || record.infraCategory === categoryId)).map((record) => ({
+          return groups.flat().filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId)) && infrastructureCategoryMatches(record.infraCategory, categoryId)).map((record) => ({
             Date: record.transactionDate,
             Period: record.financialPeriod,
             Name: record.name,
-            Category: record.infraCategory,
+            Category: infrastructureCategoryLabel(record.infraCategory, infrastructureNames),
             Amount: majorUnits(record.amountMinor),
             Currency: record.currency,
             Products: record.productIds.map(productName).join(", "),
@@ -129,11 +132,11 @@ export default function ReportsPage() {
         const visible = hasCompanyAccess(profile) ? (await listProducts()).map((product) => product.id) : profile.productIds;
         const ids = infrastructureLineProductIds(profile, productId, visible);
         const groups = await Promise.all(periods.map((item) => listInfrastructureLines(currency, item, ids)));
-        return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.infraCategory === categoryId)).map((record) => ({
+        return groups.flat().filter((record) => record.status === "posted" && infrastructureCategoryMatches(record.infraCategory, categoryId)).map((record) => ({
           Date: record.transactionDate,
           Period: record.financialPeriod,
           Name: record.name,
-          Category: record.infraCategory,
+          Category: infrastructureCategoryLabel(record.infraCategory, infrastructureNames),
           Amount: majorUnits(record.amountMinor),
           Currency: record.currency,
           Products: productName(record.productId),
@@ -328,7 +331,7 @@ export default function ReportsPage() {
         <label className="text-sm font-medium">Category
           <select className={`${controlClass} mt-1`} value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
             <option value="all">All categories</option>
-            {(report.startsWith("marketing") ? marketingCategories.data ?? [] : categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+            {(report.startsWith("marketing") ? marketingCategories.data ?? [] : report === "infrastructure" ? infrastructureCategories.data ?? [] : categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
           </select>
         </label>
       </div>

@@ -326,7 +326,7 @@ export default function ExpensesPage() {
         <Stat label="One-Time Expenses" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={expenseKpiTooltips.oneTime} />
       </section>
 
-      <section className="grid gap-4 xl:grid-cols-2">
+      <section className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2">
         <Panel title="Expenses by Category">
           {categorySpend.size === 0 ? <EmptyState title="No category spend" body="Posted expenses appear here after they are saved." /> : <DonutChart slices={slicesFrom(categorySpend, categoryName)} currency={currency} onSelect={() => undefined} />}
         </Panel>
@@ -535,7 +535,7 @@ function Stat({ label, value, hint, tooltip }: { label: string; value: string; h
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
+    <section className="h-full min-w-0 rounded-2xl border border-[#E6E8EF] bg-white p-5">
       <h2 className="mb-3 font-semibold">{title}</h2>
       {children}
     </section>

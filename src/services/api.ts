@@ -16,13 +16,15 @@ import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normal
 import { prepareAllocation, summaryDocId } from "@shared/finance";
 import { CURRENCIES, normalizeRole, type AccountStatus, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type ManagedUser, type Product, type ProductFigures, type RevenueRecord, type Role, type UserProfile } from "@shared/types";
 import { companyAccessForRole, managedUserDocId, statusFromDisabled } from "@shared/user-management";
-import { httpsCallable } from "firebase/functions";
+import { FunctionsError, httpsCallable } from "firebase/functions";
 import { auth, database, functions } from "@/lib/firebase";
 import { carriedRecordId, carriedTransactionDate, infrastructureToCarry } from "@shared/open-month";
 import { FIRST_REPORTING_PERIOD, currentPeriod, latestReportingPeriod, previousPeriod, shiftPeriod } from "@shared/periods";
 import { canAccessInfrastructureCosts, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials } from "@/lib/permissions";
 import { sortProductsByCode } from "@/lib/product-sort";
 import { slugify } from "@/lib/utils";
+import { CATEGORY_IN_USE_MESSAGE, CATEGORY_IN_USE_REASON, categoryNameTaken, categorySelectable, type CategoryKind } from "@shared/categories";
+import { defaultInfrastructureCategories, infrastructureCategoriesToSeed } from "@shared/infrastructure-categories";
 
 export interface AccessScope {
   company: boolean;
@@ -80,25 +82,95 @@ export async function setProductArchived(product: Product, archived: boolean): P
   await updateDoc(doc(database(), "products", product.id), { archived, updatedAt: new Date().toISOString() });
 }
 
-export async function listCategories(kind: "revenue_categories" | "expense_categories" | "marketing_categories"): Promise<Category[]> {
+export async function listCategories(kind: CategoryKind): Promise<Category[]> {
   const items = await readFiltered<Category>(kind, []);
   return items.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
 }
 
+export async function listInfrastructureCategories(): Promise<Category[]> {
+  const items = await listCategories("infrastructure_categories");
+  if (items.length > 0) return items;
+  const profile = await currentProfile();
+  const defaults = defaultInfrastructureCategories();
+  if (profile?.role === "admin") {
+    const batch = writeBatch(database());
+    for (const category of infrastructureCategoriesToSeed(items)) {
+      batch.set(doc(database(), "infrastructure_categories", category.id), {
+        name: category.name,
+        slug: category.slug,
+        sortOrder: category.sortOrder,
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    await batch.commit().catch(() => undefined);
+    const seeded = await listCategories("infrastructure_categories");
+    if (seeded.length > 0) return seeded;
+  }
+  return defaults;
+}
+
 export async function saveCategory(
-  kind: "revenue_categories" | "expense_categories" | "marketing_categories",
+  kind: CategoryKind,
   input: { id?: string; name: string; sortOrder: number; active: boolean },
 ): Promise<void> {
   await requireAdminProfile();
+  const name = input.name.trim();
+  if (!name) throw new Error("Enter a category name.");
+  const categories = await listCategories(kind);
+  if (categoryNameTaken(categories, name, input.id)) throw new Error("A category with this name already exists.");
   const id = input.id ?? doc(collection(database(), kind)).id;
   const existing = input.id ? await getDoc(doc(database(), kind, id)) : null;
   await setDoc(doc(database(), kind, id), {
-    name: input.name.trim(),
-    slug: slugify(input.name),
+    name,
+    slug: slugify(name),
     sortOrder: input.sortOrder,
     active: input.active,
     createdAt: existing?.exists() ? String(existing.data().createdAt) : new Date().toISOString(),
   });
+}
+
+export class CategoryInUseError extends Error {
+  readonly reason = CATEGORY_IN_USE_REASON;
+  constructor() {
+    super(CATEGORY_IN_USE_MESSAGE);
+    this.name = "CategoryInUseError";
+  }
+}
+
+export function isCategoryInUseError(error: unknown): boolean {
+  if (error instanceof CategoryInUseError) return true;
+  if (error instanceof FunctionsError && error.details && typeof error.details === "object" && "reason" in error.details) {
+    return (error.details as { reason?: unknown }).reason === CATEGORY_IN_USE_REASON;
+  }
+  return error instanceof Error && error.message.includes(CATEGORY_IN_USE_MESSAGE);
+}
+
+export async function deleteCategory(kind: CategoryKind, id: string): Promise<void> {
+  await requireAdminProfile();
+  try {
+    await httpsCallable(callableFunctions(), "deleteCategory")({ kind, id });
+  } catch (error) {
+    if (isCategoryInUseError(error)) throw new CategoryInUseError();
+    throw error;
+  }
+}
+
+export async function requireSelectableCategory(
+  kind: CategoryKind,
+  categoryId: string,
+  previousCategoryId?: string,
+): Promise<void> {
+  const snap = await getDoc(doc(database(), kind, categoryId));
+  const category = snap.exists() ? { id: snap.id, active: snap.data().active === true } : undefined;
+  if (!categorySelectable(category, categoryId, previousCategoryId)) {
+    throw new Error(category && !category.active ? "This category is disabled and cannot be used for new transactions." : "Choose a valid category.");
+  }
+}
+
+async function requireSelectableInfrastructureCategory(categoryId: string, previousCategoryId?: string): Promise<void> {
+  if (previousCategoryId && categoryId === previousCategoryId) return;
+  await requireSelectableCategory("infrastructure_categories", categoryId, previousCategoryId);
 }
 
 export async function getSettings(): Promise<AppSettings> {
@@ -252,6 +324,8 @@ export async function listRevenue(currency: string, period: string, scope: Acces
 
 export async function saveRevenue(input: Omit<RevenueRecord, "updatedAt">, actor: string): Promise<void> {
   await requireAssignedWriter([input.productId]);
+  const existing = await getDoc(doc(database(), "revenue", input.id));
+  await requireSelectableCategory("revenue_categories", input.categoryId, existing.exists() ? String(existing.data().categoryId ?? "") : undefined);
   const now = new Date().toISOString();
   await setDoc(doc(database(), "revenue", input.id), {
     productId: input.productId,
@@ -289,6 +363,9 @@ function importWriteError(error: unknown, written: number): Error {
 export async function importRevenueRecords(records: Omit<RevenueRecord, "updatedAt">[], actor: string): Promise<number> {
   if (records.length === 0) return 0;
   await requireAssignedWriter([...new Set(records.map((record) => record.productId))]);
+  for (const categoryId of new Set(records.map((record) => record.categoryId))) {
+    await requireSelectableCategory("revenue_categories", categoryId);
+  }
   const now = new Date().toISOString();
   let written = 0;
   try {
@@ -442,6 +519,7 @@ export async function saveExpense(input: ExpenseWrite, actor: string): Promise<v
   const draft: ExpenseWrite = { ...input, monthOverride: false };
   const existingSnap = await getDoc(doc(database(), "expenses", input.id));
   const existing = existingSnap.exists() ? ({ id: existingSnap.id, ...(existingSnap.data() as Omit<ExpenseRecord, "id">) }) : null;
+  await requireSelectableCategory("expense_categories", input.categoryId, existing?.categoryId);
   const previousCurrency = existing?.currency ?? input.currency;
   const previousPeriod = existing?.financialPeriod ?? input.financialPeriod;
   const previousCostType = existing ? normalizeCostType(existing.costType) : costType;
@@ -719,6 +797,9 @@ export async function voidExpense(record: ExpenseRecord): Promise<void> {
 export async function importExpenseRecords(records: Omit<ExpenseRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds">[], actor: string): Promise<number> {
   if (records.length === 0) return 0;
   await requireAssignedWriter([...new Set(records.flatMap((record) => record.allocations.map((slice) => slice.productId)))]);
+  for (const categoryId of new Set(records.map((record) => record.categoryId))) {
+    await requireSelectableCategory("expense_categories", categoryId);
+  }
   const now = new Date().toISOString();
   let written = 0;
   let pendingRecords = 0;
@@ -834,6 +915,8 @@ export async function saveInfrastructure(
   recompute = true,
 ): Promise<void> {
   await requireAssignedWriter(input.allocations.map((slice) => slice.productId));
+  const existing = await getDoc(doc(database(), "infrastructure_costs", input.id));
+  await requireSelectableInfrastructureCategory(input.infraCategory, existing.exists() ? String(existing.data().infraCategory ?? "") : undefined);
   const now = new Date().toISOString();
   const lineIds = input.allocations.map((slice) => `${input.id}_${slice.productId}`);
   const payload = {

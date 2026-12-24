@@ -2,15 +2,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { CURRENCIES, type Category } from "@shared/types";
+import type { CategoryKind } from "@shared/categories";
 import { Field } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { UserManagement } from "@/components/user-management";
 import { useAuth } from "@/context/AuthContext";
-import { canManageAccess } from "@/lib/permissions";
+import { canManageAccess, canManageCategories } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { deleteIllustrativeData, getSettings, listCategories, listProducts, saveCategory, saveSettings } from "@/services/api";
+import { deleteCategory, deleteIllustrativeData, getSettings, isCategoryInUseError, listCategories, listInfrastructureCategories, listProducts, saveCategory, saveSettings } from "@/services/api";
 import { listMarketingCategories, saveMarketingCategory } from "@/services/marketing";
 
 export default function SettingsPage() {
@@ -20,6 +21,7 @@ export default function SettingsPage() {
   const expenseCategories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
   const revenueCategories = useQuery({ queryKey: ["categories", "revenue"], queryFn: () => listCategories("revenue_categories") });
   const marketingCategories = useQuery({ queryKey: ["categories", "marketing"], queryFn: listMarketingCategories });
+  const infrastructureCategories = useQuery({ queryKey: ["categories", "infrastructure"], queryFn: listInfrastructureCategories });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const [pending, setPending] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -47,7 +49,7 @@ export default function SettingsPage() {
     }
   }
 
-  async function addCategory(kind: "expense_categories" | "revenue_categories", name: string) {
+  async function addCategory(kind: "expense_categories" | "revenue_categories" | "infrastructure_categories", name: string) {
     if (!name.trim()) return;
     try {
       await saveCategory(kind, { name, sortOrder: 100, active: true });
@@ -56,6 +58,10 @@ export default function SettingsPage() {
     } catch (error) {
       toast.error(errorMessage(error));
     }
+  }
+
+  async function refreshCategories() {
+    await client.invalidateQueries({ queryKey: ["categories"] });
   }
 
   return (
@@ -76,9 +82,42 @@ export default function SettingsPage() {
         <div className="md:col-span-3"><Button disabled={pending} type="submit">{pending ? "Saving…" : "Save settings"}</Button></div>
       </form>
       <div className="grid gap-4 lg:grid-cols-2">
-        <CategoryCard title="Revenue categories" categories={revenueCategories.data ?? []} onAdd={(name) => void addCategory("revenue_categories", name)} onToggle={(category) => void saveCategory("revenue_categories", { ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
-        <CategoryCard title="Expense categories" categories={expenseCategories.data ?? []} onAdd={(name) => void addCategory("expense_categories", name)} onToggle={(category) => void saveCategory("expense_categories", { ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
-        <CategoryCard title="Marketing categories" categories={marketingCategories.data ?? []} onAdd={(name) => { if (!name.trim()) return; void saveMarketingCategory({ name, sortOrder: 100, active: true }).then(() => client.invalidateQueries({ queryKey: ["categories"] })).then(() => toast.success("Category added")).catch((error: unknown) => toast.error(errorMessage(error))); }} onToggle={(category) => void saveMarketingCategory({ ...category, active: !category.active }).then(() => client.invalidateQueries({ queryKey: ["categories"] }))} />
+        <CategoryCard
+          title="Revenue categories"
+          kind="revenue_categories"
+          categories={revenueCategories.data ?? []}
+          canManage={canManageCategories(profile.role)}
+          onAdd={(name) => void addCategory("revenue_categories", name)}
+          onToggle={(category) => void saveCategory("revenue_categories", { ...category, active: !category.active }).then(() => refreshCategories()).catch((error: unknown) => toast.error(errorMessage(error)))}
+          onChanged={() => refreshCategories()}
+        />
+        <CategoryCard
+          title="Expense categories"
+          kind="expense_categories"
+          categories={expenseCategories.data ?? []}
+          canManage={canManageCategories(profile.role)}
+          onAdd={(name) => void addCategory("expense_categories", name)}
+          onToggle={(category) => void saveCategory("expense_categories", { ...category, active: !category.active }).then(() => refreshCategories()).catch((error: unknown) => toast.error(errorMessage(error)))}
+          onChanged={() => refreshCategories()}
+        />
+        <CategoryCard
+          title="Marketing categories"
+          kind="marketing_categories"
+          categories={marketingCategories.data ?? []}
+          canManage={canManageCategories(profile.role)}
+          onAdd={(name) => { if (!name.trim()) return; void saveMarketingCategory({ name, sortOrder: 100, active: true }).then(() => refreshCategories()).then(() => toast.success("Category added")).catch((error: unknown) => toast.error(errorMessage(error))); }}
+          onToggle={(category) => void saveMarketingCategory({ ...category, active: !category.active }).then(() => refreshCategories()).catch((error: unknown) => toast.error(errorMessage(error)))}
+          onChanged={() => refreshCategories()}
+        />
+        <CategoryCard
+          title="Infrastructure categories"
+          kind="infrastructure_categories"
+          categories={infrastructureCategories.data ?? []}
+          canManage={canManageCategories(profile.role)}
+          onAdd={(name) => void addCategory("infrastructure_categories", name)}
+          onToggle={(category) => void saveCategory("infrastructure_categories", { ...category, active: !category.active }).then(() => refreshCategories()).catch((error: unknown) => toast.error(errorMessage(error)))}
+          onChanged={() => refreshCategories()}
+        />
       </div>
       <UserManagement products={products.data ?? []} />
       <section className="rounded-2xl border border-rose-200 bg-white p-5">
@@ -98,8 +137,32 @@ export default function SettingsPage() {
   );
 }
 
-function CategoryCard({ title, categories, onAdd, onToggle }: { title: string; categories: Category[]; onAdd: (name: string) => void; onToggle: (category: Category) => void }) {
+function CategoryCard({ title, kind, categories, canManage, onAdd, onToggle, onChanged }: { title: string; kind: CategoryKind; categories: Category[]; canManage: boolean; onAdd: (name: string) => void; onToggle: (category: Category) => void; onChanged: () => Promise<void> }) {
   const [name, setName] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<Category | null>(null);
+  const [inUse, setInUse] = useState<Category | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function confirmDelete() {
+    if (!pendingDelete) return;
+    setBusy(true);
+    try {
+      await deleteCategory(kind, pendingDelete.id);
+      toast.success("Category deleted");
+      setPendingDelete(null);
+      await onChanged();
+    } catch (error) {
+      if (isCategoryInUseError(error)) {
+        setInUse(pendingDelete);
+        setPendingDelete(null);
+      } else {
+        toast.error(errorMessage(error));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
       <h2 className="font-semibold">{title}</h2>
@@ -107,14 +170,43 @@ function CategoryCard({ title, categories, onAdd, onToggle }: { title: string; c
         {categories.map((category) => (
           <li key={category.id} className="flex items-center justify-between gap-3">
             <span>{category.name}</span>
-            <button type="button" className="text-[#6D28D9]" onClick={() => onToggle(category)}>{category.active ? "Disable" : "Enable"}</button>
+            {canManage ? (
+              <span className="flex items-center gap-3">
+                <button type="button" className="text-[#6D28D9]" onClick={() => onToggle(category)}>{category.active ? "Disable" : "Enable"}</button>
+                <button type="button" className="text-rose-700" onClick={() => setPendingDelete(category)}>Delete</button>
+              </span>
+            ) : null}
           </li>
         ))}
       </ul>
-      <div className="mt-3 flex gap-2">
-        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="New category" className={controlClass} />
-        <Button type="button" variant="secondary" onClick={() => { onAdd(name); setName(""); }}>Add</Button>
-      </div>
+      {canManage ? (
+        <div className="mt-3 flex gap-2">
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="New category" className={controlClass} />
+          <Button type="button" variant="secondary" onClick={() => { onAdd(name); setName(""); }}>Add</Button>
+        </div>
+      ) : null}
+      <ConfirmDialog
+        open={pendingDelete != null}
+        onOpenChange={(open) => { if (!open && !busy) setPendingDelete(null); }}
+        title="Delete Category?"
+        description={`Are you sure you want to delete "${pendingDelete?.name ?? ""}"? This action cannot be undone.`}
+        confirmLabel="Delete Category"
+        destructive
+        pending={busy}
+        onConfirm={() => void confirmDelete()}
+      />
+      <ConfirmDialog
+        open={inUse != null}
+        onOpenChange={(open) => { if (!open) setInUse(null); }}
+        title="Category in use"
+        description="This category is already used in existing transactions and cannot be deleted. You can disable it to prevent future use."
+        confirmLabel={inUse?.active ? "Disable" : "Close"}
+        pending={busy}
+        onConfirm={() => {
+          if (inUse?.active) onToggle(inUse);
+          setInUse(null);
+        }}
+      />
     </section>
   );
 }

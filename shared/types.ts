@@ -44,7 +44,9 @@ export const CURRENCIES = ["USD", "EUR", "GBP", "INR", "CAD", "AUD"] as const;
 export type CurrencyCode = (typeof CURRENCIES)[number];
 
 export const INFRA_CATEGORIES = ["aws", "firebase", "hosting", "monitoring", "email", "other"] as const;
-export type InfraCategory = (typeof INFRA_CATEGORIES)[number];
+export type LegacyInfraCategory = (typeof INFRA_CATEGORIES)[number];
+/** Stored infrastructure category id. Legacy records keep aws, firebase, hosting, monitoring, email, and other. */
+export type InfraCategory = string;
 
 export const MARKETING_CHANNELS = ["google", "facebook", "instagram", "linkedin", "youtube", "email", "organic_search", "affiliate", "influencer", "events", "other"] as const;
 export type MarketingChannel = (typeof MARKETING_CHANNELS)[number];

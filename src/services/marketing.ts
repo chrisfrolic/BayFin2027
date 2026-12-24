@@ -4,7 +4,6 @@ import {
   getDoc,
   getDocs,
   query,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -15,8 +14,7 @@ import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normal
 import { currentPeriod } from "@shared/periods";
 import type { Category, MarketingCostLine, MarketingCostRecord, UserProfile } from "@shared/types";
 import { database } from "@/lib/firebase";
-import { slugify } from "@/lib/utils";
-import { currentProfile, importWrittenCount, newId, recomputePeriod, requireAssignedWriter } from "@/services/api";
+import { currentProfile, importWrittenCount, newId, recomputePeriod, requireAssignedWriter, requireSelectableCategory, saveCategory } from "@/services/api";
 
 export { importWrittenCount, newId };
 
@@ -77,17 +75,7 @@ export async function listMarketingCategories(): Promise<Category[]> {
 }
 
 export async function saveMarketingCategory(input: { id?: string; name: string; sortOrder: number; active: boolean }): Promise<void> {
-  const profile = await currentProfile();
-  if (!profile || profile.role !== "admin") permissionDenied();
-  const id = input.id ?? doc(collection(database(), "marketing_categories")).id;
-  const existing = input.id ? await getDoc(doc(database(), "marketing_categories", id)) : null;
-  await setDoc(doc(database(), "marketing_categories", id), {
-    name: input.name.trim(),
-    slug: slugify(input.name),
-    sortOrder: input.sortOrder,
-    active: input.active,
-    createdAt: existing?.exists() ? String(existing.data().createdAt) : new Date().toISOString(),
-  });
+  await saveCategory("marketing_categories", input);
 }
 
 async function loadOwnedParents(ids: string[], profile: UserProfile): Promise<MarketingCostRecord[]> {
@@ -409,6 +397,7 @@ export async function saveMarketingCost(input: MarketingWrite & { applyScope?: "
   const existingSnap = await getDoc(doc(database(), "marketing_costs", input.id));
   const existing = existingSnap.exists() ? asMarketing({ id: existingSnap.id, ...(existingSnap.data() as Omit<MarketingCostRecord, "id">) }) : null;
   if (existing) await requireAssignedWriter(existing.productIds ?? []);
+  await requireSelectableCategory("marketing_categories", input.categoryId, existing?.categoryId);
   const previousCurrency = existing?.currency ?? input.currency;
   const previousPeriod = existing?.financialPeriod ?? input.financialPeriod;
   if (costType === "recurring" && applyScope === "future") {
@@ -485,6 +474,9 @@ function importWriteError(error: unknown, written: number): Error {
 
 export async function importMarketingCostRecords(records: Omit<MarketingCostRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds">[], actor: string): Promise<number> {
   for (const record of records) await requireAssignedWriter(record.allocations.map((slice) => slice.productId));
+  for (const categoryId of new Set(records.map((record) => record.categoryId))) {
+    await requireSelectableCategory("marketing_categories", categoryId);
+  }
   const now = new Date().toISOString();
   let written = 0;
   let pendingRecords = 0;

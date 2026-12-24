@@ -11,11 +11,11 @@ import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { workspaceKpiTooltips } from "@/lib/kpi-tooltips";
-import { categoryLabel, EMPLOYMENT_LABEL, INFRA_LABEL } from "@/lib/labels";
+import { infrastructureCategoryKey, infrastructureCategoryLabel } from "@shared/infrastructure-categories";
+import { categoryLabel, EMPLOYMENT_LABEL } from "@/lib/labels";
 import { canViewCommonHeadcount, canViewProductEmployeeShares, hasCompanyAccess } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
-import { getSummary, getSummaryIfPresent, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listProducts } from "@/services/api";
-import type { InfraCategory } from "@shared/types";
+import { getSummary, getSummaryIfPresent, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listInfrastructureCategories, listProducts } from "@/services/api";
 
 export default function WorkspacePage() {
   const { profile } = useAuth();
@@ -23,6 +23,7 @@ export default function WorkspacePage() {
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
+  const infrastructureCategories = useQuery({ queryKey: ["categories", "infrastructure"], queryFn: listInfrastructureCategories });
   const company = profile ? hasCompanyAccess(profile) : false;
   const choices = (products.data ?? []).filter((product) => !product.archived && (company || profile?.productIds.includes(product.id)));
   const selected = choices.some((product) => product.id === productId) ? productId : choices[0]?.id;
@@ -86,10 +87,15 @@ export default function WorkspacePage() {
   const chartHasData = chartPoints.some((point) => point.recorded);
   const slices = summary.expenseByCategory.map((category) => ({ id: category.categoryId, label: categoryLabel(category.categoryId, names), amountMinor: category.amountMinor }));
   const active = summary.expenseByCategory.find((category) => category.categoryId === categoryId);
-  const infraSlices = summary.infraByCategory.map((category) => ({
-    id: category.category,
-    label: INFRA_LABEL[category.category as InfraCategory] ?? category.category,
-    amountMinor: category.amountMinor,
+  const infraTotals = new Map<string, number>();
+  for (const category of summary.infraByCategory) {
+    const key = infrastructureCategoryKey(category.category);
+    infraTotals.set(key, (infraTotals.get(key) ?? 0) + category.amountMinor);
+  }
+  const infraSlices = [...infraTotals.entries()].map(([id, amountMinor]) => ({
+    id,
+    label: infrastructureCategoryLabel(id, infrastructureCategories.data ?? []),
+    amountMinor,
   }));
   const allocated = [...(shares.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
   const employeeSlices = allocated.map((line) => ({ id: line.id, label: line.name, amountMinor: line.amountMinor }));

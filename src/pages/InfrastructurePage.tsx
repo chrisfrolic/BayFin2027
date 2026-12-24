@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "@shared/money";
 import { periodLabel, previousPeriod } from "@shared/periods";
-import { CURRENCIES, INFRA_CATEGORIES, type AllocationMethod, type InfraCategory, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
+import { infrastructureCategoryKey, infrastructureCategoryLabel } from "@shared/infrastructure-categories";
+import { CURRENCIES, type AllocationMethod, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
 import { KpiInfo } from "@/components/kpi-card";
 import { DonutChart } from "@/components/charts";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
@@ -18,14 +19,13 @@ import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { infrastructureKpiTooltips } from "@/lib/kpi-tooltips";
-import { INFRA_LABEL } from "@/lib/labels";
+import { getSummary, listInfrastructureCategories, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
 import { canViewCompanyInfrastructure, canWriteInfrastructure, hasCompanyAccess, infrastructureLineProductIds, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { getSummary, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
 
 const schema = z.object({
   name: z.string().trim().min(2, "Enter a name.").max(120),
-  infraCategory: z.enum(INFRA_CATEGORIES),
+  infraCategory: z.string().trim().min(1, "Choose a category.").max(80),
   amount: z.string().min(1, "Enter an amount."),
   currency: z.string().length(3),
   transactionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a date."),
@@ -39,7 +39,7 @@ interface InfraRow {
   id: string;
   transactionDate: string;
   name: string;
-  infraCategory: InfraCategory;
+  infraCategory: string;
   amountMinor: number;
   currency: string;
   vendor: string;
@@ -78,9 +78,11 @@ export default function InfrastructurePage() {
     enabled: !!profile && !companyBills && (productId !== "all" || lineProductIds.length > 0 || products.isFetched),
     queryFn: () => listInfrastructureLines(currency, previousPeriod(period), lineProductIds),
   });
+  const categories = useQuery({ queryKey: ["categories", "infrastructure"], queryFn: listInfrastructureCategories });
   const summary = useQuery({ queryKey: ["summary", currency, period, "weights"], enabled: open && companyBills, queryFn: () => getSummary(currency, period, null) });
   const form = useForm({ resolver: zodResolver(schema) });
   const productName = (id: string) => products.data?.find((product) => product.id === id)?.name ?? id;
+  const categoryName = (id: string) => infrastructureCategoryLabel(id, categories.data ?? []);
   const postedParents = (records.data ?? []).filter((record) => record.status === "posted");
   const postedLines = (lines.data ?? []).filter((record) => record.status === "posted");
   const previousParents = (previousRecords.data ?? []).filter((record) => record.status === "posted");
@@ -96,7 +98,7 @@ export default function InfrastructurePage() {
     }),
     [companyBills, productHead, companyLineView, productId, records.data, lines.data],
   );
-  const filtered = tableRows.filter((record) => matchesSearch(record, search, productName));
+  const filtered = tableRows.filter((record) => matchesSearch(record, search, productName, categoryName));
   const analysisRows = scopedInfraRows(companyBills, productId, postedParents, postedLines);
   const totalAmountMinor = analysisRows.reduce((sum, record) => sum + record.amountMinor, 0);
   const previousTotal = scopedInfraRows(companyBills, productId, previousParents, previousPostedLines).reduce((sum, record) => sum + record.amountMinor, 0);
@@ -105,7 +107,7 @@ export default function InfrastructurePage() {
   const categorySpend = new Map<string, number>();
   const productSpend = new Map<string, number>();
   for (const record of analysisRows) {
-    addAmount(categorySpend, record.infraCategory, record.amountMinor);
+    addAmount(categorySpend, infrastructureCategoryKey(record.infraCategory), record.amountMinor);
     if (record.allocations.length > 0) {
       for (const slice of record.allocations) {
         if (productId !== "all" && slice.productId !== productId) continue;
@@ -116,7 +118,7 @@ export default function InfrastructurePage() {
   const exportRows = filtered.map((record) => ({
     Date: record.transactionDate,
     Name: record.name,
-    Category: INFRA_LABEL[record.infraCategory],
+    Category: infrastructureCategoryLabel(record.infraCategory, categories.data ?? []),
     Amount: majorUnits(record.amountMinor),
     Product: allocationLabel(record.allocations, productName),
     Currency: record.currency,
@@ -136,7 +138,7 @@ export default function InfrastructurePage() {
     setRows(record?.allocations.length ? record.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) : [{ productId: defaultProduct, percent: defaultProduct ? "100" : "", amount: "" }]);
     form.reset({
       name: record?.name ?? "",
-      infraCategory: record?.infraCategory ?? "aws",
+      infraCategory: record?.infraCategory ?? (categories.data ?? []).find((category) => category.active)?.id ?? "",
       amount: record ? minorToInput(record.amountMinor) : "",
       currency: record?.currency ?? currency,
       transactionDate: record?.transactionDate ?? `${period}-01`,
@@ -188,12 +190,15 @@ export default function InfrastructurePage() {
   }
 
   if (!profile) return null;
-  if (products.isLoading || ((companyBills || productHead) && records.isLoading) || (!companyBills && lines.isLoading) || (companyBills ? previousRecords.isLoading : previousLines.isLoading)) return <LoadingBlock />;
-  if (records.error || lines.error || previousRecords.error || previousLines.error) return <ErrorNote message={errorMessage(records.error ?? lines.error ?? previousRecords.error ?? previousLines.error)} />;
+  if (products.isLoading || categories.isLoading || ((companyBills || productHead) && records.isLoading) || (!companyBills && lines.isLoading) || (companyBills ? previousRecords.isLoading : previousLines.isLoading)) return <LoadingBlock />;
+  if (records.error || lines.error || previousRecords.error || previousLines.error || categories.error) return <ErrorNote message={errorMessage(records.error ?? lines.error ?? previousRecords.error ?? previousLines.error ?? categories.error)} />;
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
   const pageRows = filtered.slice(page * 25, page * 25 + 25);
   const growth = percentChangeBps(totalAmountMinor, previousTotal);
-  const categoryName = (id: string) => INFRA_LABEL[id as InfraCategory] ?? id;
+  const activeCategories = (categories.data ?? []).filter((category) => category.active);
+  const formCategories = editing && !activeCategories.some((category) => category.id === editing.infraCategory)
+    ? [...activeCategories, { id: editing.infraCategory, name: categoryName(editing.infraCategory), slug: editing.infraCategory, sortOrder: 0, active: false, createdAt: "" }]
+    : activeCategories;
 
   return (
     <div className="space-y-4">
@@ -206,7 +211,7 @@ export default function InfrastructurePage() {
         <Stat label="One-Time Infrastructure Costs" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.oneTime} />
       </section>
 
-      <section className="grid gap-4 xl:grid-cols-2">
+      <section className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2">
         <Panel title="Infrastructure Costs by Category">
           {categorySpend.size === 0 ? <EmptyState title="No category spend" body="Posted infrastructure costs appear here after they are saved." /> : <DonutChart slices={slicesFrom(categorySpend, categoryName)} currency={currency} onSelect={() => undefined} />}
         </Panel>
@@ -231,7 +236,7 @@ export default function InfrastructurePage() {
                 <tr key={record.id} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3 whitespace-nowrap">{record.transactionDate}</td>
                   <td className="px-3 py-3">{record.name}</td>
-                  <td className="px-3 py-3">{INFRA_LABEL[record.infraCategory]}</td>
+                  <td className="px-3 py-3">{categoryName(record.infraCategory)}</td>
                   <td className="w-[1%] px-3 py-3 text-right tabular-nums whitespace-nowrap">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">
                     <AllocationPills allocations={record.allocations} productName={productName} />
@@ -258,7 +263,7 @@ export default function InfrastructurePage() {
           <form className="grid gap-4" onSubmit={form.handleSubmit((values) => void submit(values))}>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Name" error={form.formState.errors.name?.message}><input className={controlClass} {...form.register("name")} /></Field>
-              <Field label="Category"><select className={controlClass} {...form.register("infraCategory")}>{INFRA_CATEGORIES.map((item) => <option key={item} value={item}>{INFRA_LABEL[item]}</option>)}</select></Field>
+              <Field label="Category"><select className={controlClass} {...form.register("infraCategory")}>{formCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></Field>
               <Field label="Amount" error={form.formState.errors.amount?.message}><input className={controlClass} {...form.register("amount")} /></Field>
               <Field label="Currency"><select className={controlClass} {...form.register("currency")}>{CURRENCIES.map((item) => <option key={item}>{item}</option>)}</select></Field>
               <Field label="Date"><input type="date" className={controlClass} {...form.register("transactionDate")} /></Field>
@@ -334,7 +339,7 @@ function allocatedAmount(record: InfrastructureCost, productId: string): number 
   return record.allocations.find((slice) => slice.productId === productId)?.amountMinor ?? 0;
 }
 
-function scopedInfraRows(companyBills: boolean, productId: string, parents: InfrastructureCost[], lines: InfrastructureLine[]): { infraCategory: InfraCategory; amountMinor: number; allocations: { productId: string; amountMinor: number }[] }[] {
+function scopedInfraRows(companyBills: boolean, productId: string, parents: InfrastructureCost[], lines: InfrastructureLine[]): { infraCategory: string; amountMinor: number; allocations: { productId: string; amountMinor: number }[] }[] {
   if (companyBills && productId === "all") {
     return parents.map((record) => ({
       infraCategory: record.infraCategory,
@@ -382,7 +387,7 @@ function Stat({ label, value, hint, tooltip }: { label: string; value: string; h
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
+    <section className="h-full min-w-0 rounded-2xl border border-[#E6E8EF] bg-white p-5">
       <h2 className="mb-3 font-semibold">{title}</h2>
       {children}
     </section>
@@ -418,10 +423,10 @@ function groupLines(lines: InfrastructureLine[], productId: string, derivePercen
   });
 }
 
-function matchesSearch(record: InfraRow, search: string, productName: (id: string) => string): boolean {
+function matchesSearch(record: InfraRow, search: string, productName: (id: string) => string, categoryName: (id: string) => string): boolean {
   const needle = search.toLowerCase();
   if (!needle) return true;
-  return `${record.name} ${record.vendor} ${INFRA_LABEL[record.infraCategory]} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
+  return `${record.name} ${record.vendor} ${categoryName(record.infraCategory)} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
 }
 
 function allocationLabel(allocations: { productId: string; percentBps?: number }[], productName: (id: string) => string): string {

@@ -11,8 +11,9 @@ import { recomputePeriod } from "./recompute";
 import { openReportingMonths } from "./open-month";
 import { generateRecurringExpenses, generateRecurringMarketingCosts } from "./recurring";
 import { createManagedUser, listManagedUsers, setManagedUserStatus, updateManagedUser } from "./user-management";
+import { deleteCategory } from "./categories";
 
-export { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, completeViewerProvision, createManagedUser, listManagedUsers, recordFailedLogin, recordLogout, setManagedUserStatus, updateManagedUser };
+export { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, completeViewerProvision, createManagedUser, deleteCategory, listManagedUsers, recordFailedLogin, recordLogout, setManagedUserStatus, updateManagedUser };
 
 function currentFinancialPeriod(now = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {

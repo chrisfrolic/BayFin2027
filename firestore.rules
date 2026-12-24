@@ -17,7 +17,8 @@ rules_version = '2';
 // infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor (this product's allocated share), totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
 // marketing_costs/{id}: expense fields plus channel, campaignName
 // marketing_cost_lines/{id}: product share of a marketing cost; amountMinor and totalAmountMinor are this product's allocated share
-// expense_categories/{id}, revenue_categories/{id}, and marketing_categories/{id}: name, slug, sortOrder, active, createdAt
+// expense_categories/{id}, revenue_categories/{id}, marketing_categories/{id}, and infrastructure_categories/{id}: name, slug, sortOrder, active, createdAt
+// Category deletes are performed only by the deleteCategory callable after Admin and usage checks.
 // financial_summaries/{id}: calculated totals for one currency and month, scope company or product
 // settings/app: companyName, defaultCurrency, financialYearStartMonth, sampleData, optional closedThroughPeriod
 service cloud.firestore {
@@ -525,7 +526,7 @@ service cloud.firestore {
     }
     function validInfrastructure() {
       return text("name", 2, 120)
-        && request.resource.data.infraCategory in ["aws", "firebase", "hosting", "monitoring", "email", "other"]
+        && text("infraCategory", 1, 80)
         && money("amountMinor")
         && currencyOk()
         && dateOk("transactionDate")
@@ -549,7 +550,7 @@ service cloud.firestore {
       let data = request.resource.data;
       return data.keys().hasOnly(["name", "infraCategory", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "allocationMethod", "allocations", "allocationTotalMinor", "productIds", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status"])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
-        && data.infraCategory in ["aws", "firebase", "hosting", "monitoring", "email", "other"]
+        && data.infraCategory is string && data.infraCategory.size() > 0 && data.infraCategory.size() <= 80
         && data.amountMinor is int && data.amountMinor != 0 && data.amountMinor >= -1000000000000 && data.amountMinor <= 1000000000000
         && data.currency is string && data.currency.matches("^[A-Z]{3}$")
         && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
@@ -565,7 +566,7 @@ service cloud.firestore {
     function validInfrastructureLine() {
       return text("infrastructureId", 1, 128)
         && text("productId", 1, 128)
-        && request.resource.data.infraCategory in ["aws", "firebase", "hosting", "monitoring", "email", "other"]
+        && text("infraCategory", 1, 80)
         && text("name", 1, 120)
         && request.resource.data.amountMinor is int
         && request.resource.data.totalAmountMinor is int
@@ -894,19 +895,25 @@ service cloud.firestore {
     match /expense_categories/{id} {
       allow read: if activeProfile();
       allow create, update: if writerActive() && isAdmin() && validCategory();
-      allow delete: if writerActive() && isAdmin();
+      allow delete: if false;
     }
 
     match /revenue_categories/{id} {
       allow read: if activeProfile();
       allow create, update: if writerActive() && isAdmin() && validCategory();
-      allow delete: if writerActive() && isAdmin();
+      allow delete: if false;
     }
 
     match /marketing_categories/{id} {
       allow read: if activeProfile();
       allow create, update: if writerActive() && isAdmin() && validCategory();
-      allow delete: if writerActive() && isAdmin();
+      allow delete: if false;
+    }
+
+    match /infrastructure_categories/{id} {
+      allow read: if activeProfile();
+      allow create, update: if writerActive() && isAdmin() && validCategory();
+      allow delete: if false;
     }
 
     match /settings/{id} {
