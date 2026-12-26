@@ -4,7 +4,6 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { formatBps, formatMoney, percentChangeBps } from "@shared/money";
 import { periodLabel, previousPeriod } from "@shared/periods";
-import type { FinancialSummary } from "@shared/types";
 import { DonutChart } from "@/components/charts";
 import { AlertList, DashboardPanel, DashboardTable, InsightStat } from "@/components/dashboard";
 import { KpiCard } from "@/components/kpi-card";
@@ -12,9 +11,9 @@ import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters, useHeaderAction } from "@/context/FilterContext";
-import { combineAssigned } from "@/lib/combine";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { overviewKpiScope, overviewKpiTooltips } from "@/lib/kpi-tooltips";
+import { loadOverviewSummary, overviewSummaryQueryKey, resolveOverviewProductId } from "@/lib/overview-scope";
 import { categoryLabel, infraGroup } from "@/lib/labels";
 import { canAccessOperationsModules, canViewCompanyInfrastructure, canViewSalaries, canWriteFinancials, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds } from "@/lib/permissions";
 import { errorMessage } from "@/lib/utils";
@@ -36,13 +35,6 @@ import {
 import { listAiCostLines, listAiCosts } from "@/services/ai-costs";
 import { listMarketingCostLines, listMarketingCosts } from "@/services/marketing";
 
-async function loadScoped(currency: string, period: string, company: boolean, productId: string, productIds: string[]) {
-  if (company && productId === "all") return getSummary(currency, period, null);
-  if (productId !== "all") return getSummary(currency, period, productId);
-  const parts = (await Promise.all(productIds.map((id) => getSummary(currency, period, id)))).filter((item): item is FinancialSummary => item != null);
-  return parts.length ? combineAssigned(parts, currency, period) : null;
-}
-
 export default function OverviewPage() {
   const { profile } = useAuth();
   const { currency, period, productId, setProductId } = useFilters();
@@ -54,20 +46,22 @@ export default function OverviewPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
   const company = profile ? hasCompanyAccess(profile) : false;
-  const summaryScope = profile ? employeeCostSummaryScope(profile, productId) : "hidden";
-  const shareIds = profile ? employeeShareProductIds(profile, productId) : [];
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
+  const visibleIds = (products.data ?? []).filter((product) => !product.archived && (company || profile?.productIds.includes(product.id))).map((product) => product.id);
+  const scopedProductId = profile ? resolveOverviewProductId(profile, productId, visibleIds) : productId;
+  const summaryScope = profile ? employeeCostSummaryScope(profile, scopedProductId) : "hidden";
+  const shareIds = profile ? employeeShareProductIds(profile, scopedProductId) : [];
   const summary = useQuery({
-    queryKey: ["summary", currency, period, company ? productId : profile?.productIds.join("|"), "scope"],
-    enabled: !!profile,
-    queryFn: () => loadScoped(currency, period, company, productId, profile?.productIds ?? []),
+    queryKey: profile ? overviewSummaryQueryKey(currency, period, scopedProductId, profile, "scope") : ["summary", currency, period, scopedProductId, "scope"],
+    enabled: !!profile && !products.isLoading,
+    queryFn: () => loadOverviewSummary(currency, period, profile!, scopedProductId, getSummary),
   });
   const previous = useQuery({
-    queryKey: ["summary", currency, previousPeriod(period), company ? productId : profile?.productIds.join("|"), "prev"],
-    enabled: !!profile,
-    queryFn: () => loadScoped(currency, previousPeriod(period), company, productId, profile?.productIds ?? []),
+    queryKey: profile ? overviewSummaryQueryKey(currency, previousPeriod(period), scopedProductId, profile, "prev") : ["summary", currency, previousPeriod(period), scopedProductId, "prev"],
+    enabled: !!profile && !products.isLoading,
+    queryFn: () => loadOverviewSummary(currency, previousPeriod(period), profile!, scopedProductId, getSummary),
   });
   const shareSummary = useQuery({
     queryKey: ["employee-shares", currency, period, shareIds.join("|"), "overview"],
@@ -80,7 +74,7 @@ export default function OverviewPage() {
   const prior = previous.data;
 
   const rows = useMemo(() => {
-    const source = (current?.products ?? []).filter((item) => productName(item.productId).toLowerCase().includes(query.trim().toLowerCase()));
+    const source = (current?.products ?? []).filter((item) => (scopedProductId === "all" || item.productId === scopedProductId) && productName(item.productId).toLowerCase().includes(query.trim().toLowerCase()));
     const value: Record<string, (item: (typeof source)[number]) => number | null> = {
       revenue: (item) => item.revenueMinor,
       expense: (item) => item.expenseMinor,
@@ -94,7 +88,7 @@ export default function OverviewPage() {
       const delta = (value[sort.key](a) ?? -1) - (value[sort.key](b) ?? -1);
       return sort.dir === "asc" ? delta : -delta;
     });
-  }, [current, query, sort, products.data]);
+  }, [current, query, sort, products.data, scopedProductId]);
 
   const exportAction = useMemo(
     () => ({
@@ -117,13 +111,13 @@ export default function OverviewPage() {
   useHeaderAction(exportAction);
 
   const drill = useQuery({
-    queryKey: ["drill", categoryId, currency, period, productId, products.data?.map((product) => product.id).join("|")],
+    queryKey: ["drill", categoryId, currency, period, scopedProductId, products.data?.map((product) => product.id).join("|")],
     enabled: !!categoryId && !!profile,
     queryFn: async () => {
       if (!categoryId || !profile) return [];
       if (categoryId === "employee_costs") {
         if (!canAccessOperationsModules(profile.role)) return [];
-        if (canViewSalaries(profile.role) && productId === "all") {
+        if (canViewSalaries(profile.role) && scopedProductId === "all") {
           const [allocations, employees, commons] = await Promise.all([listAllocations(currency, period), listEmployees(), listCommonEmployeeCosts(currency, period)]);
           const employeeNames = new Map(employees.map((employee) => [employee.id, employee.name]));
           const rows = allocations.flatMap((allocation) =>
@@ -134,44 +128,44 @@ export default function OverviewPage() {
           }
           return rows;
         }
-        const ids = employeeShareProductIds(profile, productId);
+        const ids = employeeShareProductIds(profile, scopedProductId);
         if (ids.length === 0) return [{ label: "Individual employee shares are limited to the assigned product team.", amount: 0 }];
         const shares = await listEmployeeCostLines(currency, period, ids);
         return shares.filter((line) => line.amountMinor !== 0).map((line) => ({ label: `${line.name} · ${productName(line.productId)}`, amount: line.amountMinor }));
       }
       if (categoryId === "infrastructure") {
-        if (canViewCompanyInfrastructure(profile.role) && company && productId === "all") {
+        if (canViewCompanyInfrastructure(profile.role) && company && scopedProductId === "all") {
           const items = await listInfrastructure(currency, period);
           return items.filter((item) => item.status === "posted").map((item) => ({ label: item.name, amount: item.amountMinor }));
         }
-        const ids = infrastructureLineProductIds(profile, productId, (products.data ?? []).map((product) => product.id));
+        const ids = infrastructureLineProductIds(profile, scopedProductId, (products.data ?? []).map((product) => product.id));
         if (ids.length === 0) return [];
         const items = await listInfrastructureLines(currency, period, ids);
         return items.filter((item) => item.status === "posted" && item.amountMinor !== 0).map((item) => ({ label: `${item.name} · ${productName(item.productId)}`, amount: item.amountMinor }));
       }
       if (categoryId === "marketing_costs") {
-        if (company && productId === "all") {
+        if (company && scopedProductId === "all") {
           const items = await listMarketingCosts(currency, period);
           return items.filter((item) => item.status === "posted").map((item) => ({ label: item.name, amount: item.amountMinor }));
         }
-        const ids = productId === "all" ? profile.productIds : [productId];
+        const ids = scopedProductId === "all" ? profile.productIds : [scopedProductId];
         const items = await listMarketingCostLines(currency, period, ids);
         return items.filter((item) => item.status === "posted" && item.amountMinor !== 0).map((item) => ({ label: item.name, amount: item.amountMinor }));
       }
       if (categoryId === "ai_costs") {
-        if (company && productId === "all") {
+        if (company && scopedProductId === "all") {
           const items = await listAiCosts(currency, period);
           return items.filter((item) => item.status === "posted").map((item) => ({ label: item.platformName || item.name, amount: item.amountMinor }));
         }
-        const ids = productId === "all" ? profile.productIds : [productId];
+        const ids = scopedProductId === "all" ? profile.productIds : [scopedProductId];
         const items = await listAiCostLines(currency, period, ids);
         return items.filter((item) => item.status === "posted" && item.amountMinor !== 0).map((item) => ({ label: item.platformName || item.name, amount: item.amountMinor }));
       }
-      if (company && productId === "all") {
+      if (company && scopedProductId === "all") {
         const items = await listExpenses(currency, period);
         return items.filter((item) => item.status === "posted" && item.categoryId === categoryId).map((item) => ({ label: item.name, amount: item.amountMinor }));
       }
-      const ids = productId === "all" ? profile.productIds : [productId];
+      const ids = scopedProductId === "all" ? profile.productIds : [scopedProductId];
       const items = await listExpenseLines(currency, period, ids);
       return items.filter((item) => item.status === "posted" && item.amountMinor !== 0 && item.categoryId === categoryId).map((item) => ({ label: item.name, amount: item.amountMinor }));
     },
@@ -206,7 +200,7 @@ export default function OverviewPage() {
 
   const slices = current.expenseByCategory.map((category) => ({ id: category.categoryId, label: categoryLabel(category.categoryId, names), amountMinor: category.amountMinor }));
   const revenueSlices = (current.products ?? [])
-    .filter((product) => product.revenueMinor !== 0)
+    .filter((product) => (scopedProductId === "all" || product.productId === scopedProductId) && product.revenueMinor !== 0)
     .map((product) => ({ id: product.productId, label: productName(product.productId), amountMinor: product.revenueMinor }));
   const infra = { aws: 0, firebase: 0, hosting: 0, other: 0 };
   for (const item of current.infraByCategory) infra[infraGroup(item.category)] += item.amountMinor;
@@ -216,9 +210,11 @@ export default function OverviewPage() {
   const operatingMinor = current.infrastructureCostMinor + current.otherExpenseMinor + (current.marketingCostMinor ?? 0) + (current.aiCostMinor ?? 0);
   const priorOperating = prior ? prior.infrastructureCostMinor + prior.otherExpenseMinor + (prior.marketingCostMinor ?? 0) + (prior.aiCostMinor ?? 0) : undefined;
   const comparison = `vs ${periodLabel(previousPeriod(period))}`;
-  const kpiTooltips = overviewKpiTooltips(overviewKpiScope(company, productId));
+  const kpiTooltips = overviewKpiTooltips(overviewKpiScope(company, scopedProductId));
   const visibleTotal = rows.reduce((sum, row) => sum + row.expenseMinor, 0);
-  const profitability = [...(current.products ?? [])].sort((a, b) => b.netContributionMinor - a.netContributionMinor);
+  const profitability = [...(current.products ?? [])]
+    .filter((product) => scopedProductId === "all" || product.productId === scopedProductId)
+    .sort((a, b) => b.netContributionMinor - a.netContributionMinor);
   const alerts = [
     ...(settings.data?.sampleData ? [{ id: "sample", tone: "info" as const, title: "Illustrative sample data", detail: "These figures are not live accounting records." }] : []),
     ...current.reconciliationWarnings.map((warning, index) => ({ id: `recon-${index}`, tone: "warning" as const, title: "Records do not reconcile", detail: warning })),

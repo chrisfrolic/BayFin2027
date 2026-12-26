@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { ROLE_LABEL } from "@/lib/labels";
+import { overviewProductSelectValue, resolveOverviewProductId } from "@/lib/overview-scope";
 import { accessScopeKey, canCustomizeSidebar, hasCompanyAccess } from "@/lib/permissions";
 import { sortProductsByCode } from "@/lib/product-sort";
 import { errorMessage } from "@/lib/utils";
@@ -50,9 +51,10 @@ export function AppShell() {
   }, [products.data, profile, company]);
 
   useEffect(() => {
-    if (!profile || company) return;
-    if (!visible.some((product) => product.id === productId)) setProductId(visible[0]?.id ?? "all");
-  }, [profile, company, visible, productId, setProductId]);
+    if (!profile || products.isLoading) return;
+    const next = resolveOverviewProductId(profile, productId, visible.map((product) => product.id));
+    if (next !== productId) setProductId(next);
+  }, [profile, products.isLoading, visible, productId, setProductId]);
 
   const periods = reportingPeriods();
   useEffect(() => {
@@ -165,7 +167,7 @@ export function AppShell() {
                 </option>
               ))}
             </select>
-            <select className="dash-control max-w-48" value={visible.some((product) => product.id === productId) || (company && productId === "all") ? productId : "all"} onChange={(event) => setProductId(event.target.value)} aria-label="Product">
+            <select className="dash-control max-w-48" value={profile ? overviewProductSelectValue(profile, productId, visible.map((product) => product.id)) : productId} onChange={(event) => setProductId(event.target.value)} aria-label="Product">
               {company ? <option value="all">All products</option> : null}
               {visible.map((product) => (
                 <option key={product.id} value={product.id}>
