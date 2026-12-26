@@ -14,6 +14,7 @@ describe("category helpers", () => {
     expect(isCategoryKind("expense_categories")).toBe(true);
     expect(isCategoryKind("marketing_categories")).toBe(true);
     expect(isCategoryKind("infrastructure_categories")).toBe(true);
+    expect(isCategoryKind("ai_categories")).toBe(true);
     expect(isCategoryKind("infrastructure")).toBe(false);
   });
 
@@ -22,8 +23,10 @@ describe("category helpers", () => {
     expect(categoryRecordCollections("expense_categories")).toEqual(["expenses", "expense_lines"]);
     expect(categoryRecordCollections("marketing_categories")).toEqual(["marketing_costs", "marketing_cost_lines"]);
     expect(categoryRecordCollections("infrastructure_categories")).toEqual(["infrastructure_costs", "infrastructure_lines"]);
+    expect(categoryRecordCollections("ai_categories")).toEqual(["ai_costs", "ai_cost_lines"]);
     expect(categorySeriesCollections("expense_categories")).toEqual(["expenses"]);
     expect(categorySeriesCollections("marketing_categories")).toEqual(["marketing_costs"]);
+    expect(categorySeriesCollections("ai_categories")).toEqual(["ai_costs"]);
     expect(categorySeriesCollections("revenue_categories")).toEqual([]);
   });
 

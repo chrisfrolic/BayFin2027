@@ -54,6 +54,7 @@ describe("category security rules", () => {
       await setDoc(doc(db, "expense_categories", "software"), category("Software"));
       await setDoc(doc(db, "marketing_categories", "ads"), category("Ads"));
       await setDoc(doc(db, "infrastructure_categories", "cloud-hosting"), category("Cloud Hosting"));
+      await setDoc(doc(db, "ai_categories", "ai-subscriptions"), category("AI Subscriptions"));
     });
   });
 
@@ -67,12 +68,14 @@ describe("category security rules", () => {
       await assertSucceeds(getDoc(doc(db(uid), "expense_categories", "software")));
       await assertSucceeds(getDoc(doc(db(uid), "marketing_categories", "ads")));
       await assertSucceeds(getDoc(doc(db(uid), "infrastructure_categories", "cloud-hosting")));
+      await assertSucceeds(getDoc(doc(db(uid), "ai_categories", "ai-subscriptions")));
     }
 
     await assertSucceeds(setDoc(doc(db("admin"), "revenue_categories", "services"), category("Services")));
     await assertSucceeds(updateDoc(doc(db("admin"), "expense_categories", "software"), { active: false }));
     await assertSucceeds(setDoc(doc(db("admin"), "marketing_categories", "seo"), category("SEO")));
     await assertSucceeds(setDoc(doc(db("admin"), "infrastructure_categories", "aws-services"), category("AWS Services")));
+    await assertSucceeds(setDoc(doc(db("admin"), "ai_categories", "ai-api-usage"), category("AI API Usage")));
     await assertSucceeds(updateDoc(doc(db("admin"), "infrastructure_categories", "cloud-hosting"), { active: false }));
 
     for (const uid of ["finance", "head", "viewer"]) {
@@ -80,6 +83,7 @@ describe("category security rules", () => {
       await assertFails(updateDoc(doc(db(uid), "expense_categories", "software"), { active: false }));
       await assertFails(setDoc(doc(db(uid), "marketing_categories", "blocked"), category("Blocked")));
       await assertFails(setDoc(doc(db(uid), "infrastructure_categories", "blocked"), category("Blocked")));
+      await assertFails(setDoc(doc(db(uid), "ai_categories", "blocked"), category("Blocked")));
       await assertFails(updateDoc(doc(db(uid), "infrastructure_categories", "cloud-hosting"), { active: false }));
     }
   });
@@ -90,6 +94,7 @@ describe("category security rules", () => {
       await assertFails(deleteDoc(doc(db(uid), "expense_categories", "software")));
       await assertFails(deleteDoc(doc(db(uid), "marketing_categories", "ads")));
       await assertFails(deleteDoc(doc(db(uid), "infrastructure_categories", "cloud-hosting")));
+      await assertFails(deleteDoc(doc(db(uid), "ai_categories", "ai-subscriptions")));
     }
   });
 });

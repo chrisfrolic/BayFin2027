@@ -12,6 +12,7 @@ import { useAuth } from "@/context/AuthContext";
 import { canManageAccess, canManageCategories } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { deleteCategory, deleteIllustrativeData, getSettings, isCategoryInUseError, listCategories, listInfrastructureCategories, listProducts, saveCategory, saveSettings } from "@/services/api";
+import { listAiCategories, saveAiCategory } from "@/services/ai-costs";
 import { listMarketingCategories, saveMarketingCategory } from "@/services/marketing";
 
 export default function SettingsPage() {
@@ -21,6 +22,7 @@ export default function SettingsPage() {
   const expenseCategories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
   const revenueCategories = useQuery({ queryKey: ["categories", "revenue"], queryFn: () => listCategories("revenue_categories") });
   const marketingCategories = useQuery({ queryKey: ["categories", "marketing"], queryFn: listMarketingCategories });
+  const aiCategories = useQuery({ queryKey: ["categories", "ai"], queryFn: listAiCategories });
   const infrastructureCategories = useQuery({ queryKey: ["categories", "infrastructure"], queryFn: listInfrastructureCategories });
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const [pending, setPending] = useState(false);
@@ -98,6 +100,15 @@ export default function SettingsPage() {
           canManage={canManageCategories(profile.role)}
           onAdd={(name) => void addCategory("expense_categories", name)}
           onToggle={(category) => void saveCategory("expense_categories", { ...category, active: !category.active }).then(() => refreshCategories()).catch((error: unknown) => toast.error(errorMessage(error)))}
+          onChanged={() => refreshCategories()}
+        />
+        <CategoryCard
+          title="AI categories"
+          kind="ai_categories"
+          categories={aiCategories.data ?? []}
+          canManage={canManageCategories(profile.role)}
+          onAdd={(name) => { if (!name.trim()) return; void saveAiCategory({ name, sortOrder: 100, active: true }).then(() => refreshCategories()).then(() => toast.success("Category added")).catch((error: unknown) => toast.error(errorMessage(error))); }}
+          onToggle={(category) => void saveAiCategory({ ...category, active: !category.active }).then(() => refreshCategories()).catch((error: unknown) => toast.error(errorMessage(error)))}
           onChanged={() => refreshCategories()}
         />
         <CategoryCard

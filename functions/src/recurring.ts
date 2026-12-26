@@ -1,7 +1,8 @@
 import { getFirestore } from "firebase-admin/firestore";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, recurringOccurrenceId } from "../../shared/recurring-expenses";
 import { normalizeMarketingChannel } from "../../shared/marketing";
-import type { ExpenseRecord, MarketingCostRecord } from "../../shared/types";
+import { aiCostTypeFromBilling, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "../../shared/ai-costs";
+import type { AiCostRecord, ExpenseRecord, MarketingCostRecord } from "../../shared/types";
 import { recomputePeriod } from "./recompute";
 
 function occurrencePayload(next: ExpenseRecord): Omit<ExpenseRecord, "id"> {
@@ -72,6 +73,7 @@ export async function generateRecurringExpenses(throughPeriod: string): Promise<
     await recomputePeriod(key.slice(0, separator), key.slice(separator + 1));
   }
   created += await generateRecurringMarketingCosts(throughPeriod);
+  created += await generateRecurringAiCosts(throughPeriod);
   return created;
 }
 
@@ -138,6 +140,92 @@ export async function generateRecurringMarketingCosts(throughPeriod: string): Pr
         : buildRecurringOccurrence(source, period, "system", now);
       const next: MarketingCostRecord = { ...built, channel: normalizeMarketingChannel(source.channel), campaignName: source.campaignName ?? "" };
       await writeMarketingOccurrence(next, existing?.lineIds ?? []);
+      created += 1;
+      touched.add(`${next.currency}|${period}`);
+    }
+  }
+  for (const key of touched) {
+    const separator = key.indexOf("|");
+    await recomputePeriod(key.slice(0, separator), key.slice(separator + 1));
+  }
+  return created;
+}
+
+function aiOccurrencePayload(next: AiCostRecord): Omit<AiCostRecord, "id"> {
+  const payload = { ...next };
+  delete (payload as { id?: string }).id;
+  return payload;
+}
+
+function aiLinePayload(next: AiCostRecord, slice: AiCostRecord["allocations"][number]) {
+  const billingType = normalizeAiBillingType(next.billingType);
+  return {
+    expenseId: next.id,
+    aiCostId: next.id,
+    productId: slice.productId,
+    categoryId: next.categoryId,
+    name: next.name,
+    amountMinor: slice.amountMinor,
+    totalAmountMinor: slice.amountMinor,
+    currency: next.currency,
+    transactionDate: next.transactionDate,
+    financialPeriod: next.financialPeriod,
+    vendor: next.vendor,
+    description: next.description,
+    illustrative: next.illustrative,
+    status: "posted" as const,
+    costType: "recurring" as const,
+    provider: normalizeAiProvider(next.provider),
+    platformName: next.platformName || next.name,
+    billingType,
+    billingPeriod: normalizeAiBillingPeriod(next.billingPeriod, billingType),
+  };
+}
+
+async function writeAiOccurrence(next: AiCostRecord, previousLineIds: string[]): Promise<void> {
+  const db = getFirestore();
+  const batch = db.batch();
+  batch.set(db.collection("ai_costs").doc(next.id), aiOccurrencePayload(next));
+  const nextLineIds = new Set(next.lineIds);
+  for (const lineId of previousLineIds) {
+    if (!nextLineIds.has(lineId)) batch.update(db.collection("ai_cost_lines").doc(lineId), { status: "void" });
+  }
+  for (const slice of next.allocations) {
+    batch.set(db.collection("ai_cost_lines").doc(`${next.id}_${slice.productId}`), aiLinePayload(next, slice));
+  }
+  await batch.commit();
+}
+
+export async function generateRecurringAiCosts(throughPeriod: string): Promise<number> {
+  const db = getFirestore();
+  const snap = await db.collection("ai_costs").where("costType", "==", "recurring").get();
+  const records = snap.docs.map((item) => ({ id: item.id, ...(item.data() as Omit<AiCostRecord, "id">) }));
+  const now = new Date().toISOString();
+  let created = 0;
+  const touched = new Set<string>();
+  for (const source of records) {
+    if (normalizeAiBillingType(source.billingType) !== "recurring") continue;
+    if (!isRecurringSource(source) || normalizeRecurrenceStatus(source.recurrenceStatus, "recurring") !== "active") continue;
+    const related = records.filter((item) => isSeriesOccurrence(item, source.id));
+    for (const period of periodsToGenerate(source, throughPeriod)) {
+      const posted = related.find((item) => item.financialPeriod === period && item.status === "posted");
+      if (posted) continue;
+      const id = recurringOccurrenceId(source.id, period);
+      const existing = related.find((item) => item.id === id) ?? null;
+      if (existing?.status === "posted" || existing?.monthOverride === true) continue;
+      const built = existing
+        ? occurrenceFromSeries(source, existing, existing.createdBy || "system", now)
+        : buildRecurringOccurrence(source, period, "system", now);
+      const billingType = normalizeAiBillingType(source.billingType);
+      const next: AiCostRecord = {
+        ...built,
+        provider: normalizeAiProvider(source.provider),
+        platformName: source.platformName || source.name,
+        billingType,
+        billingPeriod: normalizeAiBillingPeriod(source.billingPeriod, billingType),
+        costType: aiCostTypeFromBilling(billingType),
+      };
+      await writeAiOccurrence(next, existing?.lineIds ?? []);
       created += 1;
       touched.add(`${next.currency}|${period}`);
     }

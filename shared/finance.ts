@@ -49,6 +49,7 @@ export interface SummaryInput {
   revenues: LedgerRevenue[];
   expenses: LedgerExpense[];
   marketing?: LedgerExpense[];
+  ai?: LedgerExpense[];
   infrastructure: LedgerInfrastructure[];
   employeeAllocations: LedgerEmployeeAllocation[];
   employees: LedgerEmployee[];
@@ -64,6 +65,7 @@ export interface SummaryBody {
   employeeCostMinor: number;
   infrastructureCostMinor: number;
   marketingCostMinor: number;
+  aiCostMinor: number;
   otherExpenseMinor: number;
   unallocatedExpenseMinor: number;
   netContributionMinor: number;
@@ -87,6 +89,7 @@ interface Bucket {
   employeeCostMinor: number;
   infrastructureCostMinor: number;
   marketingCostMinor: number;
+  aiCostMinor: number;
   otherExpenseMinor: number;
   categories: Map<string, number>;
   infra: Map<string, number>;
@@ -98,6 +101,7 @@ function emptyBucket(): Bucket {
     employeeCostMinor: 0,
     infrastructureCostMinor: 0,
     marketingCostMinor: 0,
+    aiCostMinor: 0,
     otherExpenseMinor: 0,
     categories: new Map(),
     infra: new Map(),
@@ -267,6 +271,7 @@ export function buildPeriodSummary(input: SummaryInput): SummaryBody {
   const revenues = postedUnique(input.revenues, "revenue record", warnings);
   const expenses = postedUnique(input.expenses, "expense", warnings);
   const marketing = postedUnique(input.marketing ?? [], "marketing cost", warnings);
+  const ai = postedUnique(input.ai ?? [], "AI cost", warnings);
   const infrastructure = postedUnique(input.infrastructure, "infrastructure cost", warnings);
 
   const products = new Map<string, Bucket>();
@@ -304,6 +309,18 @@ export function buildPeriodSummary(input: SummaryInput): SummaryBody {
     });
     marketingCostMinor += item.amountMinor;
     unallocatedMarketing += item.amountMinor - sliceSum;
+  }
+
+  let aiCostMinor = 0;
+  let unallocatedAi = 0;
+  for (const item of ai) {
+    assertIntegerMinor(item.amountMinor, "AI cost");
+    const sliceSum = sumSlices(item.allocations, item.amountMinor, `AI cost ${item.id}`, warnings, (slice) => {
+      const bucket = bucketOf(products, slice.productId);
+      bucket.aiCostMinor += slice.amountMinor;
+    });
+    aiCostMinor += item.amountMinor;
+    unallocatedAi += item.amountMinor - sliceSum;
   }
 
   let infrastructureCostMinor = 0;
@@ -357,24 +374,26 @@ export function buildPeriodSummary(input: SummaryInput): SummaryBody {
   const totalEmployeeCostMinor = allocationCost + accruedUnallocated;
   const unallocatedEmployeeCostMinor = totalEmployeeCostMinor - allocatedEmployeeCostMinor;
   const employeeCostMinor = totalEmployeeCostMinor;
-  const unallocatedExpenseMinor = unallocatedManual + unallocatedInfra + unallocatedMarketing + unallocatedEmployeeCostMinor;
-  const expenseMinor = employeeCostMinor + infrastructureCostMinor + otherExpenseMinor + marketingCostMinor;
+  const unallocatedExpenseMinor = unallocatedManual + unallocatedInfra + unallocatedMarketing + unallocatedAi + unallocatedEmployeeCostMinor;
+  const expenseMinor = employeeCostMinor + infrastructureCostMinor + otherExpenseMinor + marketingCostMinor + aiCostMinor;
   const netContributionMinor = revenueMinor - expenseMinor;
 
   const expenseByCategory: CategoryAmount[] = [
     { categoryId: "employee_costs", amountMinor: employeeCostMinor },
     { categoryId: "infrastructure", amountMinor: infrastructureCostMinor },
     { categoryId: "marketing_costs", amountMinor: marketingCostMinor },
+    { categoryId: "ai_costs", amountMinor: aiCostMinor },
     ...categoryTotals(companyCategories),
   ].filter((category) => category.amountMinor !== 0);
 
   const figures: ProductFigures[] = [...products.entries()].map(([productId, bucket]) => {
-    const productExpense = bucket.employeeCostMinor + bucket.infrastructureCostMinor + bucket.marketingCostMinor + bucket.otherExpenseMinor;
+    const productExpense = bucket.employeeCostMinor + bucket.infrastructureCostMinor + bucket.marketingCostMinor + bucket.aiCostMinor + bucket.otherExpenseMinor;
     const contribution = bucket.revenueMinor - productExpense;
     const categories: CategoryAmount[] = [
       { categoryId: "employee_costs", amountMinor: bucket.employeeCostMinor },
       { categoryId: "infrastructure", amountMinor: bucket.infrastructureCostMinor },
       { categoryId: "marketing_costs", amountMinor: bucket.marketingCostMinor },
+      { categoryId: "ai_costs", amountMinor: bucket.aiCostMinor },
       ...categoryTotals(bucket.categories),
     ].filter((category) => category.amountMinor !== 0);
     return {
@@ -384,6 +403,7 @@ export function buildPeriodSummary(input: SummaryInput): SummaryBody {
       employeeCostMinor: bucket.employeeCostMinor,
       infrastructureCostMinor: bucket.infrastructureCostMinor,
       marketingCostMinor: bucket.marketingCostMinor,
+      aiCostMinor: bucket.aiCostMinor,
       otherExpenseMinor: bucket.otherExpenseMinor,
       netContributionMinor: contribution,
       marginBps: ratioBps(contribution, bucket.revenueMinor),
@@ -412,6 +432,7 @@ export function buildPeriodSummary(input: SummaryInput): SummaryBody {
     employeeCostMinor,
     infrastructureCostMinor,
     marketingCostMinor,
+    aiCostMinor,
     otherExpenseMinor,
     unallocatedExpenseMinor,
     netContributionMinor,
@@ -482,6 +503,7 @@ export function productView(company: SummaryBody, productId: string): SummaryBod
       employeeCostMinor: 0,
       infrastructureCostMinor: 0,
       marketingCostMinor: 0,
+      aiCostMinor: 0,
       otherExpenseMinor: 0,
       unallocatedExpenseMinor: 0,
       netContributionMinor: 0,
@@ -505,6 +527,7 @@ export function productView(company: SummaryBody, productId: string): SummaryBod
     employeeCostMinor: figure.employeeCostMinor,
     infrastructureCostMinor: figure.infrastructureCostMinor,
     marketingCostMinor: figure.marketingCostMinor,
+    aiCostMinor: figure.aiCostMinor,
     otherExpenseMinor: figure.otherExpenseMinor,
     unallocatedExpenseMinor: 0,
     netContributionMinor: figure.netContributionMinor,
@@ -533,6 +556,7 @@ export function summaryInputFromPlain(input: {
   revenues: LedgerRevenue[];
   expenses: LedgerExpense[];
   marketing?: LedgerExpense[];
+  ai?: LedgerExpense[];
   infrastructure: LedgerInfrastructure[];
   employeeAllocations: LedgerEmployeeAllocation[];
   employees: LedgerEmployee[];
@@ -544,6 +568,7 @@ export function summaryInputFromPlain(input: {
     revenues: input.revenues,
     expenses: input.expenses,
     marketing: input.marketing ?? [],
+    ai: input.ai ?? [],
     infrastructure: input.infrastructure,
     employeeAllocations: input.employeeAllocations,
     employees: input.employees,

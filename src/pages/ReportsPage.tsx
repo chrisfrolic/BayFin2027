@@ -15,7 +15,10 @@ import { categoryLabel, COST_TYPE_LABEL, MARKETING_CHANNEL_LABEL } from "@/lib/l
 import { canAccessOperationsModules, canViewCommonHeadcount, canViewCompanyInfrastructure, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, salaryRegisterVisible } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
 import { getSummary, listCategories, listCommonEmployeeCosts, listEmployeeCostLines, listEmployees, listExpenseLines, listExpenses, listInfrastructure, listInfrastructureCategories, listInfrastructureLines, listProducts, listRevenue } from "@/services/api";
+import { listAiCategories, listAiCostLines, listAiCosts } from "@/services/ai-costs";
 import { listMarketingCategories, listMarketingCostLines, listMarketingCosts } from "@/services/marketing";
+import { AI_BILLING_TYPE_LABEL } from "@/lib/labels";
+import { normalizeAiBillingType } from "@shared/ai-costs";
 import { normalizeCostType } from "@shared/recurring-expenses";
 
 async function loadReportSummary(currency: string, period: string, company: boolean, productId: string, productIds: string[]): Promise<FinancialSummary | null> {
@@ -37,6 +40,12 @@ const REPORTS = [
   ["marketing-channels", "Channel-wise marketing expenditure"],
   ["marketing-recurring", "Recurring marketing expenditure"],
   ["marketing-onetime", "One-time marketing expenditure"],
+  ["ai", "Monthly AI expenditure"],
+  ["ai-categories", "Category-wise AI expenditure"],
+  ["ai-products", "Product-wise AI expenditure"],
+  ["ai-providers", "Provider-wise AI expenditure"],
+  ["ai-recurring", "Recurring AI expenditure"],
+  ["ai-onetime", "One-time AI expenditure"],
   ["employees", "Employee cost"],
   ["infrastructure", "Infrastructure cost"],
   ["contribution", "Product contribution"],
@@ -56,15 +65,17 @@ export default function ReportsPage() {
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "expense"], queryFn: () => listCategories("expense_categories") });
   const marketingCategories = useQuery({ queryKey: ["categories", "marketing"], queryFn: listMarketingCategories });
+  const aiCategories = useQuery({ queryKey: ["categories", "ai"], queryFn: listAiCategories });
   const infrastructureCategories = useQuery({ queryKey: ["categories", "infrastructure"], queryFn: listInfrastructureCategories });
   const names = useMemo(() => new Map((categories.data ?? []).map((category) => [category.id, category.name])), [categories.data]);
   const marketingNames = useMemo(() => new Map((marketingCategories.data ?? []).map((category) => [category.id, category.name])), [marketingCategories.data]);
+  const aiNames = useMemo(() => new Map((aiCategories.data ?? []).map((category) => [category.id, category.name])), [aiCategories.data]);
   const infrastructureNames = infrastructureCategories.data ?? [];
   const productName = (id: string) => products.data?.find((item) => item.id === id)?.name ?? id;
   const company = profile ? hasCompanyAccess(profile) : false;
   const periods = useMemo(() => (start <= end ? periodsBetween(start, end) : [end]), [start, end]);
   const data = useQuery({
-    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id, profile?.role, profile?.productIds.join("|"), marketingCategories.data?.length ?? 0, infrastructureCategories.data?.length ?? 0],
+    queryKey: ["report", report, currency, periods.join("|"), productId, categoryId, profile?.id, profile?.role, profile?.productIds.join("|"), marketingCategories.data?.length ?? 0, aiCategories.data?.length ?? 0, infrastructureCategories.data?.length ?? 0],
     enabled: !!profile,
     queryFn: async (): Promise<Record<string, string>[]> => {
       if (!profile) return [];
@@ -99,6 +110,7 @@ export default function ReportsPage() {
             "Employee cost": majorUnits(figure.employeeCostMinor),
             Infrastructure: majorUnits(figure.infrastructureCostMinor),
             Marketing: majorUnits(figure.marketingCostMinor ?? 0),
+            AI: majorUnits(figure.aiCostMinor ?? 0),
             Currency: currency,
           }));
         });
@@ -238,6 +250,86 @@ export default function ReportsPage() {
           Products: productName(record.productId),
         }));
       }
+      if (report.startsWith("ai")) {
+        const loadParents = company && productId === "all";
+        const ids = productId === "all" ? profile.productIds : (company || profile.productIds.includes(productId) ? [productId] : []);
+        if (loadParents) {
+          const groups = await Promise.all(periods.map((item) => listAiCosts(currency, item)));
+          const posted = groups.flat().filter((record) => record.status === "posted" && (productId === "all" || record.productIds.includes(productId)) && (categoryId === "all" || record.categoryId === categoryId));
+          if (report === "ai-categories") {
+            const totals = new Map<string, number>();
+            for (const record of posted) totals.set(`${record.financialPeriod}|${record.categoryId}`, (totals.get(`${record.financialPeriod}|${record.categoryId}`) ?? 0) + record.amountMinor);
+            return [...totals.entries()].map(([key, amount]) => {
+              const [itemPeriod, itemCategory] = key.split("|");
+              return { Period: periodLabel(itemPeriod), Category: aiNames.get(itemCategory) ?? itemCategory, Amount: majorUnits(amount), Currency: currency };
+            });
+          }
+          if (report === "ai-products") {
+            return posted.flatMap((record) => record.allocations.filter((slice) => productId === "all" || slice.productId === productId).map((slice) => ({
+              Period: record.financialPeriod,
+              Product: productName(slice.productId),
+              Name: record.platformName || record.name,
+              Amount: majorUnits(slice.amountMinor),
+              Currency: record.currency,
+            })));
+          }
+          if (report === "ai-providers") {
+            const totals = new Map<string, number>();
+            for (const record of posted) totals.set(`${record.financialPeriod}|${record.provider || "Unspecified"}`, (totals.get(`${record.financialPeriod}|${record.provider || "Unspecified"}`) ?? 0) + record.amountMinor);
+            return [...totals.entries()].map(([key, amount]) => {
+              const [itemPeriod, provider] = key.split("|");
+              return { Period: periodLabel(itemPeriod), Provider: provider, Amount: majorUnits(amount), Currency: currency };
+            });
+          }
+          const filtered = posted.filter((record) => report === "ai-recurring" ? normalizeAiBillingType(record.billingType) === "recurring" : report === "ai-onetime" ? normalizeAiBillingType(record.billingType) === "one_time" : true);
+          return filtered.map((record) => ({
+            Date: record.transactionDate,
+            Period: record.financialPeriod,
+            Provider: record.provider,
+            Platform: record.platformName || record.name,
+            Category: aiNames.get(record.categoryId) ?? record.categoryId,
+            Vendor: record.vendor,
+            "Billing Type": AI_BILLING_TYPE_LABEL[normalizeAiBillingType(record.billingType)],
+            Amount: majorUnits(record.amountMinor),
+            Currency: record.currency,
+            Products: record.productIds.map(productName).join(", "),
+          }));
+        }
+        const groups = await Promise.all(periods.map((item) => listAiCostLines(currency, item, ids)));
+        const posted = groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId));
+        if (report === "ai-categories") {
+          const totals = new Map<string, number>();
+          for (const record of posted) totals.set(`${record.financialPeriod}|${record.categoryId}`, (totals.get(`${record.financialPeriod}|${record.categoryId}`) ?? 0) + record.amountMinor);
+          return [...totals.entries()].map(([key, amount]) => {
+            const [itemPeriod, itemCategory] = key.split("|");
+            return { Period: periodLabel(itemPeriod), Category: aiNames.get(itemCategory) ?? itemCategory, Amount: majorUnits(amount), Currency: currency };
+          });
+        }
+        if (report === "ai-products") {
+          return posted.map((record) => ({ Period: record.financialPeriod, Product: productName(record.productId), Name: record.platformName || record.name, Amount: majorUnits(record.amountMinor), Currency: record.currency }));
+        }
+        if (report === "ai-providers") {
+          const totals = new Map<string, number>();
+          for (const record of posted) totals.set(`${record.financialPeriod}|${record.provider || "Unspecified"}`, (totals.get(`${record.financialPeriod}|${record.provider || "Unspecified"}`) ?? 0) + record.amountMinor);
+          return [...totals.entries()].map(([key, amount]) => {
+            const [itemPeriod, provider] = key.split("|");
+            return { Period: periodLabel(itemPeriod), Provider: provider, Amount: majorUnits(amount), Currency: currency };
+          });
+        }
+        const filtered = posted.filter((record) => report === "ai-recurring" ? normalizeAiBillingType(record.billingType) === "recurring" : report === "ai-onetime" ? normalizeAiBillingType(record.billingType) === "one_time" : true);
+        return filtered.map((record) => ({
+          Date: record.transactionDate,
+          Period: record.financialPeriod,
+          Provider: record.provider,
+          Platform: record.platformName || record.name,
+          Category: aiNames.get(record.categoryId) ?? record.categoryId,
+          Vendor: record.vendor,
+          "Billing Type": AI_BILLING_TYPE_LABEL[normalizeAiBillingType(record.billingType)],
+          Amount: majorUnits(record.amountMinor),
+          Currency: record.currency,
+          Products: productName(record.productId),
+        }));
+      }
       if (report === "expenses") {
         if (!company) {
           const ids = productId === "all" ? profile.productIds : (profile.productIds.includes(productId) ? [productId] : []);
@@ -331,7 +423,7 @@ export default function ReportsPage() {
         <label className="text-sm font-medium">Category
           <select className={`${controlClass} mt-1`} value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
             <option value="all">All categories</option>
-            {(report.startsWith("marketing") ? marketingCategories.data ?? [] : report === "infrastructure" ? infrastructureCategories.data ?? [] : categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+            {(report.startsWith("marketing") ? marketingCategories.data ?? [] : report.startsWith("ai") ? aiCategories.data ?? [] : report === "infrastructure" ? infrastructureCategories.data ?? [] : categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
           </select>
         </label>
       </div>

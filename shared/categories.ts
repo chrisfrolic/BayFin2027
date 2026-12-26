@@ -1,4 +1,4 @@
-export const CATEGORY_KINDS = ["revenue_categories", "expense_categories", "marketing_categories", "infrastructure_categories"] as const;
+export const CATEGORY_KINDS = ["revenue_categories", "expense_categories", "marketing_categories", "infrastructure_categories", "ai_categories"] as const;
 export type CategoryKind = (typeof CATEGORY_KINDS)[number];
 
 export const CATEGORY_IN_USE_MESSAGE =
@@ -14,12 +14,14 @@ export function categoryRecordCollections(kind: CategoryKind): string[] {
   if (kind === "revenue_categories") return ["revenue"];
   if (kind === "expense_categories") return ["expenses", "expense_lines"];
   if (kind === "infrastructure_categories") return ["infrastructure_costs", "infrastructure_lines"];
+  if (kind === "ai_categories") return ["ai_costs", "ai_cost_lines"];
   return ["marketing_costs", "marketing_cost_lines"];
 }
 
 export function categorySeriesCollections(kind: CategoryKind): string[] {
   if (kind === "expense_categories") return ["expenses"];
   if (kind === "marketing_categories") return ["marketing_costs"];
+  if (kind === "ai_categories") return ["ai_costs"];
   return [];
 }
 

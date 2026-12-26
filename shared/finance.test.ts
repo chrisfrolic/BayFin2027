@@ -422,6 +422,41 @@ describe("period summary", () => {
     expect(productView(summary, "bayengage").marketingCostMinor).toBe(330_000);
     expect(productView(summary, "bayengage").expenseMinor).toBe(370_000);
   });
+
+  it("includes allocated AI costs once in company and product expenses", () => {
+    const allocations = prepareAllocation({
+      amountMinor: 200_000,
+      method: "percentage",
+      rows: [
+        { productId: "bayengage", percentBps: 5_000 },
+        { productId: "bayrewards", percentBps: 5_000 },
+      ],
+    });
+    const summary = buildPeriodSummary({
+      productIds: ["bayengage", "bayrewards"],
+      activeProductCount: 2,
+      accrueUnallocatedEmployees: false,
+      revenues: [{ id: "rev", productId: "bayengage", amountMinor: 1_000_000, status: "posted" }],
+      expenses: [{ id: "ops", categoryId: "operations", amountMinor: 40_000, status: "posted", allocations: [{ productId: "bayengage", amountMinor: 40_000 }] }],
+      marketing: [{ id: "mkt", categoryId: "google-ads", amountMinor: 80_000, status: "posted", allocations: [{ productId: "bayengage", amountMinor: 80_000 }] }],
+      ai: [
+        { id: "ai-shared", categoryId: "ai-api-usage", amountMinor: 200_000, status: "posted", allocations },
+        { id: "ai-void", categoryId: "ai-consulting", amountMinor: 9_999, status: "void", allocations: [{ productId: "bayrewards", amountMinor: 9_999 }] },
+      ],
+      infrastructure: [],
+      employeeAllocations: [],
+      employees: [],
+    });
+    expect(summary.marketingCostMinor).toBe(80_000);
+    expect(summary.aiCostMinor).toBe(200_000);
+    expect(summary.expenseMinor).toBe(320_000);
+    expect(summary.products.find((product) => product.productId === "bayengage")?.aiCostMinor).toBe(100_000);
+    expect(summary.products.find((product) => product.productId === "bayrewards")?.aiCostMinor).toBe(100_000);
+    expect(summary.products.reduce((sum, product) => sum + product.aiCostMinor, 0)).toBe(200_000);
+    expect(productView(summary, "bayengage").aiCostMinor).toBe(100_000);
+    expect(productView(summary, "bayengage").expenseMinor).toBe(220_000);
+    expect(summary.reconciliationWarnings).toEqual([]);
+  });
 });
 
 describe("periods", () => {

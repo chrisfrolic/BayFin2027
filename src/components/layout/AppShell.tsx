@@ -22,6 +22,7 @@ const META: Record<string, { title: string; description: string }> = {
   "/products": { title: "Products", description: "Add and maintain the products included in BayIQ" },
   "/revenue": { title: "Revenue", description: "Record product revenue, refunds, and adjustments" },
   "/expenses": { title: "Expenses", description: "Track direct, shared, and company-level costs" },
+  "/ai-costs": { title: "AI Costs", description: "Subscriptions, API usage, models, and allocated AI spend" },
   "/marketing-costs": { title: "Marketing Costs", description: "Campaign, agency, and allocated marketing spend" },
   "/employees": { title: "Employee Costs", description: "Payroll cost and product allocation" },
   "/infrastructure": { title: "Infrastructure Costs", description: "AWS, Firebase, hosting, and shared platform cost" },

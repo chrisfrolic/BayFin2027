@@ -4,6 +4,7 @@ export const SIDEBAR_MODULE_IDS = [
   "products",
   "revenue",
   "expenses",
+  "ai-costs",
   "marketing-costs",
   "employees",
   "infrastructure",
@@ -42,7 +43,10 @@ export function sanitizeSidebarOrder(value: unknown): SidebarModuleId[] {
   }
   for (const id of DEFAULT_SIDEBAR_ORDER) {
     if (seen.has(id)) continue;
-    next.push(id);
+    const later = DEFAULT_SIDEBAR_ORDER.slice(DEFAULT_SIDEBAR_ORDER.indexOf(id) + 1).find((candidate) => next.includes(candidate));
+    if (later) next.splice(next.indexOf(later), 0, id);
+    else next.push(id);
+    seen.add(id);
   }
   return next;
 }

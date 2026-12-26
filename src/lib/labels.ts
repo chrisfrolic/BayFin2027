@@ -1,4 +1,4 @@
-import type { AllocationMethod, CostType, EmploymentStatus, ExpenseType, LegacyInfraCategory, MarketingChannel, ProductStatus, RecurrenceStatus, Role } from "@shared/types";
+import type { AiBillingPeriod, AiBillingType, AllocationMethod, CostType, EmploymentStatus, ExpenseType, LegacyInfraCategory, MarketingChannel, ProductStatus, RecurrenceStatus, Role } from "@shared/types";
 
 export const ROLE_LABEL: Record<Role, string> = {
   admin: "Admin",
@@ -39,6 +39,19 @@ export const ALLOCATION_LABEL: Record<AllocationMethod, string> = {
   manual: "Manual allocation",
 };
 
+export const AI_BILLING_TYPE_LABEL: Record<AiBillingType, string> = {
+  one_time: "One-Time",
+  recurring: "Recurring",
+  usage_based: "Usage-Based",
+};
+
+export const AI_BILLING_PERIOD_LABEL: Record<AiBillingPeriod, string> = {
+  one_time: "One-Time",
+  monthly: "Monthly",
+  annual: "Annual",
+  usage: "Usage",
+};
+
 export const MARKETING_CHANNEL_LABEL: Record<MarketingChannel, string> = {
   google: "Google",
   facebook: "Facebook",
@@ -71,6 +84,7 @@ export function categoryLabel(categoryId: string, names: Map<string, string>): s
   if (categoryId === "employee_costs") return "Employee Costs";
   if (categoryId === "infrastructure") return "Infrastructure";
   if (categoryId === "marketing_costs") return "Marketing Costs";
+  if (categoryId === "ai_costs") return "AI Costs";
   return names.get(categoryId) ?? categoryId;
 }
 

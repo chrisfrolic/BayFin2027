@@ -17,7 +17,9 @@ rules_version = '2';
 // infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor (this product's allocated share), totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
 // marketing_costs/{id}: expense fields plus channel, campaignName
 // marketing_cost_lines/{id}: product share of a marketing cost; amountMinor and totalAmountMinor are this product's allocated share
-// expense_categories/{id}, revenue_categories/{id}, marketing_categories/{id}, and infrastructure_categories/{id}: name, slug, sortOrder, active, createdAt
+// ai_costs/{id}: expense fields plus provider, platformName, billingType, billingPeriod
+// ai_cost_lines/{id}: product share of an AI cost; amountMinor and totalAmountMinor are this product's allocated share
+// expense_categories/{id}, revenue_categories/{id}, marketing_categories/{id}, infrastructure_categories/{id}, and ai_categories/{id}: name, slug, sortOrder, active, createdAt
 // Category deletes are performed only by the deleteCategory callable after Admin and usage checks.
 // financial_summaries/{id}: calculated totals for one currency and month, scope company or product
 // settings/app: companyName, defaultCurrency, financialYearStartMonth, sampleData, optional closedThroughPeriod
@@ -583,8 +585,8 @@ service cloud.firestore {
     function validSidebarOrder() {
       let ids = request.resource.data.moduleIds;
       return ids is list
-        && ids.size() == 10
-        && ids.hasAll(["overview", "workspace", "products", "revenue", "expenses", "marketing-costs", "employees", "infrastructure", "reports", "settings"])
+        && ids.size() == 11
+        && ids.hasAll(["overview", "workspace", "products", "revenue", "expenses", "ai-costs", "marketing-costs", "employees", "infrastructure", "reports", "settings"])
         && request.resource.data.updatedAt is string
         && request.resource.data.updatedAt.size() >= 20
         && request.resource.data.updatedAt.size() <= 40
@@ -622,7 +624,8 @@ service cloud.firestore {
         && request.resource.data.illustrative is bool
         && text("updatedAt", 20, 40)
         && (!request.resource.data.keys().hasAny(["marketingCostMinor"]) || request.resource.data.marketingCostMinor is int)
-        && request.resource.data.keys().hasOnly(["revenueMinor", "expenseMinor", "employeeCostMinor", "infrastructureCostMinor", "marketingCostMinor", "otherExpenseMinor", "unallocatedExpenseMinor", "netContributionMinor", "marginBps", "expenseRatioBps", "activeProductCount", "employeeCount", "activeEmployeeCount", "totalEmployeeCostMinor", "allocatedEmployeeCostMinor", "unallocatedEmployeeCostMinor", "allocationCompletionBps", "infraByCategory", "expenseByCategory", "products", "reconciliationWarnings", "currency", "financialPeriod", "scope", "productId", "illustrative", "updatedAt"]);
+        && (!request.resource.data.keys().hasAny(["aiCostMinor"]) || request.resource.data.aiCostMinor is int)
+        && request.resource.data.keys().hasOnly(["revenueMinor", "expenseMinor", "employeeCostMinor", "infrastructureCostMinor", "marketingCostMinor", "aiCostMinor", "otherExpenseMinor", "unallocatedExpenseMinor", "netContributionMinor", "marginBps", "expenseRatioBps", "activeProductCount", "employeeCount", "activeEmployeeCount", "totalEmployeeCostMinor", "allocatedEmployeeCostMinor", "unallocatedEmployeeCostMinor", "allocationCompletionBps", "infraByCategory", "expenseByCategory", "products", "reconciliationWarnings", "currency", "financialPeriod", "scope", "productId", "illustrative", "updatedAt"]);
     }
     function validMarketingCost() {
       let data = request.resource.data;
@@ -720,6 +723,107 @@ service cloud.firestore {
         && data.campaignName is string && data.campaignName.size() <= 120
         && (!data.keys().hasAny(["costType"]) || data.costType in ["one_time", "recurring"])
         && data.keys().hasOnly(["expenseId", "marketingCostId", "productId", "categoryId", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status", "costType", "channel", "campaignName"]);
+    }
+    function validAiCost() {
+      let data = request.resource.data;
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() <= 80
+        && data.amountMinor is int && data.amountMinor != 0 && data.amountMinor >= -1000000000000 && data.amountMinor <= 1000000000000
+        && data.currency is string && data.currency.matches("^[A-Z]{3}$")
+        && data.transactionDate is string && data.transactionDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
+        && data.vendor is string && data.vendor.size() <= 120
+        && (data.productId == null || (data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128))
+        && data.productIds is list && data.productIds.size() <= 80
+        && data.description is string && data.description.size() <= 500
+        && data.expenseType in ["direct", "shared", "company"]
+        && data.allocationMethod in ["direct", "percentage", "equal", "revenue", "manual"]
+        && data.allocations is list && data.allocations.size() <= 10
+        && data.allocationTotalMinor is int
+        && (data.expenseType == "company" || data.allocationTotalMinor == data.amountMinor)
+        && (data.expenseType == "company" || allocationsSumEquals(data.allocations, data.allocationTotalMinor))
+        && (data.expenseType != "direct" || (data.allocations.size() == 1 && data.allocations[0].amountMinor == data.amountMinor))
+        && (
+          (data.amountMinor > 0 && data.allocationTotalMinor >= 0 && data.allocationTotalMinor <= data.amountMinor)
+          || (data.amountMinor < 0 && data.allocationTotalMinor <= 0 && data.allocationTotalMinor >= data.amountMinor)
+        )
+        && data.lineIds is list && data.lineIds.size() <= 80
+        && data.notes is string && data.notes.size() <= 500
+        && data.illustrative is bool
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() < 129
+        && data.createdAt is string && data.updatedAt is string
+        && data.status in ["posted", "void"]
+        && data.provider is string && data.provider.size() > 0 && data.provider.size() <= 80
+        && data.platformName is string && data.platformName.size() >= 2 && data.platformName.size() <= 120
+        && data.billingType in ["one_time", "recurring", "usage_based"]
+        && data.billingPeriod in ["one_time", "monthly", "annual", "usage"]
+        && (!data.keys().hasAny(["costType"]) || data.costType in ["one_time", "recurring"])
+        && data.keys().hasOnly(["name", "categoryId", "amountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "productId", "productIds", "description", "expenseType", "allocationMethod", "allocations", "allocationTotalMinor", "lineIds", "notes", "illustrative", "createdBy", "createdAt", "updatedAt", "status", "costType", "recurrenceStartMonth", "recurrenceEndDate", "recurrenceStatus", "recurrenceResumeMonth", "recurringSourceId", "monthOverride", "series", "provider", "platformName", "billingType", "billingPeriod"]);
+    }
+    function validOwnedAiCost() {
+      let data = request.resource.data;
+      return validAiCost()
+        && data.expenseType in ["direct", "shared"]
+        && data.productIds.size() > 0
+        && data.productIds.size() <= 10
+        && data.allocations.size() > 0
+        && data.allocationTotalMinor == data.amountMinor;
+    }
+    function aiPath(aiId) {
+      return /databases/$(database)/documents/ai_costs/$(aiId);
+    }
+    function parentAiBefore() {
+      return get(aiPath(resource.data.aiCostId)).data;
+    }
+    function aiLineMatchesParent(parent) {
+      return request.resource.data.aiCostId is string
+        && request.resource.data.productId in parent.productIds
+        && request.resource.data.totalAmountMinor == request.resource.data.amountMinor
+        && request.resource.data.currency == parent.currency
+        && request.resource.data.financialPeriod == parent.financialPeriod
+        && lineAmountFits(parent);
+    }
+    function canWriteAiLineAsFinance() {
+      let parent = getAfter(aiPath(request.resource.data.aiCostId)).data;
+      return isAdminOrFinance() && aiLineMatchesParent(parent);
+    }
+    function canWriteAiLineAsHead() {
+      let parent = getAfter(aiPath(request.resource.data.aiCostId)).data;
+      return ownsProduct(request.resource.data.productId)
+        && aiLineMatchesParent(parent)
+        && lineMatchesAllocation(parent)
+        && ownsAllProducts(parent.productIds);
+    }
+    function canUpdateAiLineAsHead() {
+      let parent = getAfter(aiPath(request.resource.data.aiCostId)).data;
+      return ownsProduct(request.resource.data.productId)
+        && aiLineMatchesParent(parent)
+        && lineMatchesAllocation(parent)
+        && (ownsAllProducts(parent.productIds) || ownsAllProducts(parentAiBefore().productIds));
+    }
+    function validAiLine() {
+      let data = request.resource.data;
+      return data.expenseId is string && data.expenseId.size() > 0 && data.expenseId.size() <= 128
+        && data.aiCostId is string && data.aiCostId.size() > 0 && data.aiCostId.size() <= 128
+        && data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() <= 80
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.amountMinor is int
+        && data.totalAmountMinor is int
+        && data.totalAmountMinor == data.amountMinor
+        && data.currency is string && data.currency.matches("^[A-Z]{3}$")
+        && data.transactionDate is string && data.transactionDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.financialPeriod is string && data.financialPeriod.matches("^[0-9]{4}-[0-9]{2}$")
+        && data.vendor is string && data.vendor.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && data.illustrative is bool
+        && data.status in ["posted", "void"]
+        && data.provider is string && data.provider.size() > 0 && data.provider.size() <= 80
+        && data.platformName is string && data.platformName.size() >= 2 && data.platformName.size() <= 120
+        && data.billingType in ["one_time", "recurring", "usage_based"]
+        && data.billingPeriod in ["one_time", "monthly", "annual", "usage"]
+        && (!data.keys().hasAny(["costType"]) || data.costType in ["one_time", "recurring"])
+        && data.keys().hasOnly(["expenseId", "aiCostId", "productId", "categoryId", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status", "costType", "provider", "platformName", "billingType", "billingPeriod"]);
     }
 
     match /users/{userId} {
@@ -826,6 +930,37 @@ service cloud.firestore {
       allow delete: if writerActive() && isAdmin();
     }
 
+    match /ai_costs/{id} {
+      allow read: if canReadOwnedRecord(resource.data.productIds, resource.data.allocations);
+      allow create: if isAdminOrFinance() && writerActive() && validAiCost() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
+      allow create: if writerActive() && canWriteOwnedExpense() && validOwnedAiCost() && writePeriodOpen() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdminOrFinance() && writerActive() && validAiCost() && unchangedIdentity() && updatePeriodsOpen();
+      allow update: if isProductHead()
+        && request.resource.data.expenseType in ["direct", "shared"]
+        && request.resource.data.productIds is list
+        && resource.data.productIds is list
+        && assignedProducts().hasAll(request.resource.data.productIds)
+        && assignedProducts().hasAll(resource.data.productIds)
+        && allocationsListed(request.resource.data.allocations, request.resource.data.productIds)
+        && validOwnedAiCost()
+        && unchangedIdentity()
+        && updatePeriodsOpen();
+      allow delete: if writerActive() && isAdmin();
+    }
+
+    match /ai_cost_lines/{id} {
+      allow read: if canReadProduct(resource.data.productId);
+      allow create: if writerActive() && canWriteAiLineAsFinance() && validAiLine() && writePeriodOpen();
+      allow create: if writerActive() && canWriteAiLineAsHead() && validAiLine() && writePeriodOpen();
+      allow update: if writerActive() && canWriteAiLineAsFinance() && validAiLine() && updatePeriodsOpen()
+        && request.resource.data.aiCostId == resource.data.aiCostId
+        && request.resource.data.productId == resource.data.productId;
+      allow update: if writerActive() && canUpdateAiLineAsHead() && validAiLine() && updatePeriodsOpen()
+        && request.resource.data.aiCostId == resource.data.aiCostId
+        && request.resource.data.productId == resource.data.productId;
+      allow delete: if writerActive() && isAdmin();
+    }
+
     match /infrastructure_costs/{id} {
       allow read: if writerActive() && isAdminOrFinance();
       allow read: if writerActive() && ownsAllProducts(resource.data.productIds) && allocationsListed(resource.data.allocations, resource.data.productIds);
@@ -923,6 +1058,12 @@ service cloud.firestore {
     }
 
     match /infrastructure_categories/{id} {
+      allow read: if activeProfile();
+      allow create, update: if writerActive() && isAdmin() && validCategory();
+      allow delete: if false;
+    }
+
+    match /ai_categories/{id} {
       allow read: if activeProfile();
       allow create, update: if writerActive() && isAdmin() && validCategory();
       allow delete: if false;

@@ -7,7 +7,7 @@ import { deleteDoc, doc, getDoc, setDoc } from "firebase/firestore";
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
 const stamp = "2026-12-16T00:00:00.000Z";
-const defaultOrder = ["overview", "workspace", "products", "revenue", "expenses", "marketing-costs", "employees", "infrastructure", "reports", "settings"];
+const defaultOrder = ["overview", "workspace", "products", "revenue", "expenses", "ai-costs", "marketing-costs", "employees", "infrastructure", "reports", "settings"];
 
 function profile(role: string, productIds: string[], companyAccess: boolean) {
   return {
@@ -67,7 +67,7 @@ describe("global sidebar order rules", () => {
   });
 
   it("lets only Admin write a complete approved module order", async () => {
-    const next = ["overview", "revenue", "products", "expenses", "marketing-costs", "employees", "infrastructure", "workspace", "reports", "settings"];
+    const next = ["overview", "revenue", "products", "expenses", "ai-costs", "marketing-costs", "employees", "infrastructure", "workspace", "reports", "settings"];
     await assertSucceeds(setDoc(doc(db("admin"), "settings", "sidebar"), sidebar("admin", next)));
     await assertFails(setDoc(doc(db("finance"), "settings", "sidebar"), sidebar("finance", next)));
     await assertFails(setDoc(doc(db("head"), "settings", "sidebar"), sidebar("head", next)));
@@ -75,8 +75,8 @@ describe("global sidebar order rules", () => {
   });
 
   it("rejects unknown modules, incomplete lists, and writes attributed to another user", async () => {
-    await assertFails(setDoc(doc(db("admin"), "settings", "sidebar"), sidebar("admin", [...defaultOrder.slice(0, 9), "payroll"])));
-    await assertFails(setDoc(doc(db("admin"), "settings", "sidebar"), sidebar("admin", defaultOrder.slice(0, 9))));
+    await assertFails(setDoc(doc(db("admin"), "settings", "sidebar"), sidebar("admin", [...defaultOrder.slice(0, 10), "payroll"])));
+    await assertFails(setDoc(doc(db("admin"), "settings", "sidebar"), sidebar("admin", defaultOrder.slice(0, 10))));
     await assertFails(setDoc(doc(db("admin"), "settings", "sidebar"), sidebar("finance")));
     await assertFails(setDoc(doc(db("admin"), "settings", "sidebar"), { ...sidebar("admin"), extra: true }));
   });

@@ -43,6 +43,31 @@
       ]
     },
     {
+      "collectionGroup": "ai_costs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "currency", "order": "ASCENDING" },
+        { "fieldPath": "financialPeriod", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "ai_costs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "currency", "order": "ASCENDING" },
+        { "fieldPath": "costType", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "ai_cost_lines",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "currency", "order": "ASCENDING" },
+        { "fieldPath": "financialPeriod", "order": "ASCENDING" },
+        { "fieldPath": "productId", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "expenses",
       "queryScope": "COLLECTION",
       "fields": [

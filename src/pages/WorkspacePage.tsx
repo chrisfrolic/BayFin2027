@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { DollarSign, Megaphone, Percent, Receipt, Scale, Server, Users, Wallet } from "lucide-react";
+import { DollarSign, Megaphone, Percent, Receipt, Scale, Server, Sparkles, Users, Wallet } from "lucide-react";
 import { useMemo, useState } from "react";
 import { visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { formatBps, formatMoney, percentChangeBps } from "@shared/money";
@@ -122,6 +122,7 @@ export default function WorkspacePage() {
         <KpiCard label="Employee cost allocation" value={formatMoney(summary.employeeCostMinor, currency)} deltaBps={moneyDelta(summary.employeeCostMinor, prior.data?.employeeCostMinor)} comparison={comparison} icon={<Users className="size-4" />} polarity="lower-better" tone="purple" tooltip={workspaceKpiTooltips.employees} />
         <KpiCard label="Infrastructure costs" value={formatMoney(summary.infrastructureCostMinor, currency)} deltaBps={moneyDelta(summary.infrastructureCostMinor, prior.data?.infrastructureCostMinor)} comparison={comparison} icon={<Server className="size-4" />} polarity="lower-better" tone="teal" tooltip={workspaceKpiTooltips.infrastructure} />
         <KpiCard label="Marketing costs" value={formatMoney(summary.marketingCostMinor ?? 0, currency)} deltaBps={moneyDelta(summary.marketingCostMinor ?? 0, prior.data?.marketingCostMinor)} comparison={comparison} icon={<Megaphone className="size-4" />} polarity="lower-better" tone="purple" tooltip={workspaceKpiTooltips.marketing} />
+        <KpiCard label="AI costs" value={formatMoney(summary.aiCostMinor ?? 0, currency)} deltaBps={moneyDelta(summary.aiCostMinor ?? 0, prior.data?.aiCostMinor)} comparison={comparison} icon={<Sparkles className="size-4" />} polarity="lower-better" tone="purple" tooltip={workspaceKpiTooltips.ai} />
         <KpiCard label="Other expenses" value={formatMoney(summary.otherExpenseMinor, currency)} deltaBps={moneyDelta(summary.otherExpenseMinor, prior.data?.otherExpenseMinor)} comparison={comparison} icon={<Wallet className="size-4" />} polarity="lower-better" tone="slate" tooltip={workspaceKpiTooltips.other} />
         <KpiCard label="Total expenses" value={formatMoney(summary.expenseMinor, currency)} deltaBps={moneyDelta(summary.expenseMinor, prior.data?.expenseMinor)} comparison={comparison} icon={<Receipt className="size-4" />} polarity="lower-better" tone="amber" tooltip={workspaceKpiTooltips.expenses} />
         <KpiCard label="Net contribution" value={formatMoney(summary.netContributionMinor, currency)} deltaBps={moneyDelta(summary.netContributionMinor, prior.data?.netContributionMinor)} comparison={comparison} icon={<Scale className="size-4" />} tone="teal" valueTone={summary.netContributionMinor < 0 ? "negative" : "default"} tooltip={workspaceKpiTooltips.net} />
@@ -129,7 +130,7 @@ export default function WorkspacePage() {
       </section>
 
       <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
-        <DashboardPanel title="Monthly revenue and expense trend" description={`${selectedName} : From Dec 2026. Revenue and allocated employee, infrastructure, marketing, and other costs.`}>
+        <DashboardPanel title="Monthly revenue and expense trend" description={`${selectedName} : From Dec 2026. Revenue and allocated employee, infrastructure, marketing, AI, and other costs.`}>
           {trend.isLoading ? <RevenueExpenseTrendChart points={[]} currency={currency} loading /> : null}
           {trend.error ? <ErrorNote message={errorMessage(trend.error)} /> : null}
           {!trend.isLoading && !trend.error && !chartHasData ? <p className="dash-muted flex h-64 items-center justify-center">No data available</p> : null}
@@ -219,6 +220,7 @@ export default function WorkspacePage() {
                 <th className="num">Employee cost</th>
                 <th className="num">Infrastructure</th>
                 <th className="num">Marketing</th>
+                <th className="num">AI</th>
                 <th className="num">Other expenses</th>
                 <th className="num">Total expenses</th>
                 <th className="num">Net contribution</th>
@@ -235,6 +237,7 @@ export default function WorkspacePage() {
                     <td className="num">{formatMoney(bucket?.employeeCostMinor ?? 0, currency)}</td>
                     <td className="num">{formatMoney(bucket?.infrastructureCostMinor ?? 0, currency)}</td>
                     <td className="num">{formatMoney(bucket?.marketingCostMinor ?? 0, currency)}</td>
+                    <td className="num">{formatMoney(bucket?.aiCostMinor ?? 0, currency)}</td>
                     <td className="num">{formatMoney(bucket?.otherExpenseMinor ?? 0, currency)}</td>
                     <td className="num">{formatMoney(point.expenseMinor, currency)}</td>
                     <td className={`num ${point.netMinor < 0 ? "text-rose-700" : ""}`}>{formatMoney(point.netMinor, currency)}</td>

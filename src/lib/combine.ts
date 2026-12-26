@@ -20,6 +20,7 @@ export function combineAssigned(parts: FinancialSummary[], currency: string, per
   const employeeCostMinor = products.reduce((sum, product) => sum + product.employeeCostMinor, 0);
   const infrastructureCostMinor = products.reduce((sum, product) => sum + product.infrastructureCostMinor, 0);
   const marketingCostMinor = products.reduce((sum, product) => sum + (product.marketingCostMinor ?? 0), 0);
+  const aiCostMinor = products.reduce((sum, product) => sum + (product.aiCostMinor ?? 0), 0);
   const otherExpenseMinor = products.reduce((sum, product) => sum + product.otherExpenseMinor, 0);
   const netContributionMinor = revenueMinor - expenseMinor;
   for (const product of products) product.revenueContributionBps = ratioBps(product.revenueMinor, revenueMinor);
@@ -34,6 +35,7 @@ export function combineAssigned(parts: FinancialSummary[], currency: string, per
     employeeCostMinor,
     infrastructureCostMinor,
     marketingCostMinor,
+    aiCostMinor,
     otherExpenseMinor,
     unallocatedExpenseMinor: 0,
     netContributionMinor,

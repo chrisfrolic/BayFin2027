@@ -20,7 +20,7 @@ interface CommonDoc {
 }
 
 async function currenciesInUse(db: Firestore): Promise<string[]> {
-  const names = ["expenses", "infrastructure_costs", "employee_allocations", "common_employee_costs", "revenue"];
+  const names = ["expenses", "infrastructure_costs", "employee_allocations", "common_employee_costs", "revenue", "ai_costs"];
   const found = new Set<string>();
   for (const name of names) {
     const snap = await db.collection(name).select("currency").get();

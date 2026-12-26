@@ -51,6 +51,15 @@ export type InfraCategory = string;
 export const MARKETING_CHANNELS = ["google", "facebook", "instagram", "linkedin", "youtube", "email", "organic_search", "affiliate", "influencer", "events", "other"] as const;
 export type MarketingChannel = (typeof MARKETING_CHANNELS)[number];
 
+export const AI_PROVIDERS = ["OpenAI", "Anthropic", "Google", "Microsoft", "AWS", "Other"] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+export const AI_BILLING_TYPES = ["one_time", "recurring", "usage_based"] as const;
+export type AiBillingType = (typeof AI_BILLING_TYPES)[number];
+
+export const AI_BILLING_PERIODS = ["one_time", "monthly", "annual", "usage"] as const;
+export type AiBillingPeriod = (typeof AI_BILLING_PERIODS)[number];
+
 export const MARKETING_EXPENSE_TYPES = ["direct", "shared", "company"] as const;
 export type MarketingExpenseType = (typeof MARKETING_EXPENSE_TYPES)[number];
 
@@ -157,6 +166,21 @@ export interface MarketingCostLine extends ExpenseLine {
   marketingCostId: string;
   channel: MarketingChannel;
   campaignName: string;
+}
+
+export interface AiCostRecord extends ExpenseRecord {
+  provider: string;
+  platformName: string;
+  billingType: AiBillingType;
+  billingPeriod: AiBillingPeriod;
+}
+
+export interface AiCostLine extends ExpenseLine {
+  aiCostId: string;
+  provider: string;
+  platformName: string;
+  billingType: AiBillingType;
+  billingPeriod: AiBillingPeriod;
 }
 
 export interface Employee {
@@ -334,6 +358,7 @@ export interface ProductFigures {
   employeeCostMinor: number;
   infrastructureCostMinor: number;
   marketingCostMinor: number;
+  aiCostMinor: number;
   otherExpenseMinor: number;
   netContributionMinor: number;
   marginBps: number | null;
@@ -354,6 +379,7 @@ export interface FinancialSummary {
   employeeCostMinor: number;
   infrastructureCostMinor: number;
   marketingCostMinor: number;
+  aiCostMinor: number;
   otherExpenseMinor: number;
   unallocatedExpenseMinor: number;
   netContributionMinor: number;

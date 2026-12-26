@@ -16,6 +16,7 @@ const WorkspacePage = lazy(() => import("@/pages/WorkspacePage"));
 const ProductsPage = lazy(() => import("@/pages/ProductsPage"));
 const RevenuePage = lazy(() => import("@/pages/RevenuePage"));
 const ExpensesPage = lazy(() => import("@/pages/ExpensesPage"));
+const AiCostsPage = lazy(() => import("@/pages/AiCostsPage"));
 const MarketingCostsPage = lazy(() => import("@/pages/MarketingCostsPage"));
 const EmployeesPage = lazy(() => import("@/pages/EmployeesPage"));
 const InfrastructurePage = lazy(() => import("@/pages/InfrastructurePage"));
@@ -92,6 +93,7 @@ export default function App() {
                       <Route path="products" element={<RequireOperationsModule><ProductsPage /></RequireOperationsModule>} />
                       <Route path="revenue" element={<RevenuePage />} />
                       <Route path="expenses" element={<ExpensesPage />} />
+                      <Route path="ai-costs" element={<AiCostsPage />} />
                       <Route path="marketing-costs" element={<MarketingCostsPage />} />
                       <Route path="employees" element={<RequireEmployeeCosts><EmployeesPage /></RequireEmployeeCosts>} />
                       <Route path="infrastructure" element={<RequireInfrastructureCosts><InfrastructurePage /></RequireInfrastructureCosts>} />

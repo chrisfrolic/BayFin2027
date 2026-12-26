@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { expenseKpiTooltips, infrastructureKpiTooltips, marketingKpiTooltips, overviewKpiScope, overviewKpiTooltips, workspaceKpiTooltips } from "./kpi-tooltips";
+import { aiKpiTooltips, expenseKpiTooltips, infrastructureKpiTooltips, marketingKpiTooltips, overviewKpiScope, overviewKpiTooltips, workspaceKpiTooltips } from "./kpi-tooltips";
 
 describe("KPI tooltip copy", () => {
   it("uses the live Overview operating-expense formula", () => {
-    expect(overviewKpiTooltips("company").operating).toBe("Infrastructure costs + Marketing costs + Other expenses");
+    expect(overviewKpiTooltips("company").operating).toBe("Infrastructure costs + Marketing costs + AI costs + Other expenses");
   });
 
   it("keeps total expenses aligned with employee, infrastructure, marketing, and other costs", () => {
     expect(overviewKpiTooltips("product").expenses).toBe(
-      "Employee costs + Infrastructure costs + Marketing costs + Other expenses",
+      "Employee costs + Infrastructure costs + Marketing costs + AI costs + Other expenses",
     );
     expect(workspaceKpiTooltips.expenses).toBe(
-      "Employee cost allocation + Infrastructure costs + Marketing costs + Other expenses",
+      "Employee cost allocation + Infrastructure costs + Marketing costs + AI costs + Other expenses",
     );
   });
 
@@ -27,6 +27,12 @@ describe("KPI tooltip copy", () => {
     expect(workspaceKpiTooltips.marketing).toBe("Allocated marketing costs");
     expect(marketingKpiTooltips.total).toBe("Posted marketing costs for the selected month");
     expect(marketingKpiTooltips.growth).toContain("Previous month marketing spend");
+  });
+
+  it("describes AI Costs dashboard cards", () => {
+    expect(workspaceKpiTooltips.ai).toBe("Allocated AI costs");
+    expect(aiKpiTooltips.total).toBe("Posted AI costs for the selected month");
+    expect(aiKpiTooltips.growth).toContain("Previous month AI costs");
   });
 
   it("describes Expenses and Infrastructure Costs dashboard cards", () => {

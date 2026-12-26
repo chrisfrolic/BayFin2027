@@ -1335,10 +1335,12 @@ function withMarketingTotals(summary: FinancialSummary): FinancialSummary {
   const products = (summary.products ?? []).map((product) => ({
     ...product,
     marketingCostMinor: product.marketingCostMinor ?? 0,
+    aiCostMinor: product.aiCostMinor ?? 0,
   })) as ProductFigures[];
   return {
     ...summary,
     marketingCostMinor: summary.marketingCostMinor ?? 0,
+    aiCostMinor: summary.aiCostMinor ?? 0,
     products,
   };
 }
@@ -1373,6 +1375,7 @@ export async function recomputePeriod(currency: string, period: string): Promise
       employeeCostMinor: 0,
       infrastructureCostMinor: 0,
       marketingCostMinor: 0,
+      aiCostMinor: 0,
       otherExpenseMinor: 0,
       unallocatedExpenseMinor: 0,
       netContributionMinor: 0,
@@ -1408,6 +1411,7 @@ export async function recomputePeriod(currency: string, period: string): Promise
     employeeCostMinor: 0,
     infrastructureCostMinor: 0,
     marketingCostMinor: 0,
+    aiCostMinor: 0,
     otherExpenseMinor: 0,
     unallocatedExpenseMinor: 0,
     netContributionMinor: 0,
@@ -1442,6 +1446,8 @@ export async function deleteIllustrativeData(): Promise<number> {
     "expense_lines",
     "marketing_costs",
     "marketing_cost_lines",
+    "ai_costs",
+    "ai_cost_lines",
     "employees",
     "employee_allocations",
     "employee_cost_lines",
