@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { aiCostTypeFromBilling, isKnownAiProvider, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "@shared/ai-costs";
+import { aiCostTypeFromBilling, aiProviderFormOptions, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "@shared/ai-costs";
 import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "@shared/money";
 import { normalizeRecurrenceStatus } from "@shared/recurring-expenses";
 import { periodLabel, previousPeriod } from "@shared/periods";
@@ -30,7 +30,6 @@ import { toast } from "sonner";
 const schema = z.object({
   platformName: z.string().trim().min(2, "Enter a platform name.").max(120),
   providerChoice: z.string().min(1, "Choose an AI provider."),
-  customProvider: z.string().max(80),
   categoryId: z.string().min(1, "Choose a category."),
   amount: z.string().min(1, "Enter an amount."),
   currency: z.string().length(3),
@@ -44,10 +43,6 @@ const schema = z.object({
   recurrenceEndDate: z.string(),
   recurrenceStatus: z.enum(RECURRENCE_STATUSES),
   applyScope: z.enum(["month", "future"]),
-}).superRefine((values, ctx) => {
-  if (values.providerChoice === "Other" && values.customProvider.trim().length < 2) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["customProvider"], message: "Enter a provider name." });
-  }
 });
 
 function addAmount(map: Map<string, number>, key: string, amount: number) {
@@ -100,7 +95,6 @@ export default function AiCostsPage() {
     defaultValues: {
       platformName: "",
       providerChoice: "OpenAI",
-      customProvider: "",
       categoryId: "",
       amount: "",
       currency,
@@ -117,7 +111,6 @@ export default function AiCostsPage() {
     },
   });
   const watchedBillingType = form.watch("billingType");
-  const watchedProvider = form.watch("providerChoice");
   const watchedPeriod = form.watch("financialPeriod") || period;
   const allocatedCount = rows.filter((row) => row.productId).length;
   const watchedType: ExpenseType = allocatedCount === 0 ? "company" : "shared";
@@ -227,12 +220,9 @@ export default function AiCostsPage() {
     setEditing(record ?? null);
     setMethod(record?.allocationMethod && record.allocationMethod !== "direct" ? record.allocationMethod : "percentage");
     setRows(record && record.allocations.length > 0 ? record.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) : [emptyRow()]);
-    const provider = normalizeAiProvider(record?.provider ?? "OpenAI");
-    const known = isKnownAiProvider(provider);
     form.reset({
       platformName: record?.platformName || record?.name || "",
-      providerChoice: known ? provider : "Other",
-      customProvider: known ? "" : provider,
+      providerChoice: normalizeAiProvider(record?.provider ?? "OpenAI"),
       categoryId: record?.categoryId ?? categories.data?.[0]?.id ?? "",
       amount: record ? minorToInput(record.amountMinor) : "",
       currency: record?.currency ?? currency,
@@ -265,7 +255,7 @@ export default function AiCostsPage() {
       });
       const expenseType: ExpenseType = allocations.length === 0 ? "company" : allocations.length === 1 ? "direct" : "shared";
       const billingType = normalizeAiBillingType(values.billingType);
-      const provider = values.providerChoice === "Other" ? normalizeAiProvider(values.customProvider) : normalizeAiProvider(values.providerChoice);
+      const provider = normalizeAiProvider(values.providerChoice);
       setPending(true);
       await saveAiCost({
         id: editing?.id ?? newId("ai_costs"),
@@ -347,6 +337,7 @@ export default function AiCostsPage() {
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
   const growth = percentChangeBps(currentTotal, previousTotal);
   const providers = [...new Set([...(costs.data ?? []).map((record) => normalizeAiProvider(record.provider)), ...AI_PROVIDERS])].sort((a, b) => a.localeCompare(b));
+  const formProviders = aiProviderFormOptions(editing?.provider);
 
   return (
     <div className="space-y-4">
@@ -432,12 +423,9 @@ export default function AiCostsPage() {
               <Field label="Financial month"><input type="month" className={controlClass} {...form.register("financialPeriod")} /></Field>
               <Field label="AI Provider" error={form.formState.errors.providerChoice?.message}>
                 <select className={controlClass} {...form.register("providerChoice")}>
-                  {AI_PROVIDERS.map((provider) => <option key={provider} value={provider}>{provider}</option>)}
+                  {formProviders.map((provider) => <option key={provider} value={provider}>{provider}</option>)}
                 </select>
               </Field>
-              {watchedProvider === "Other" ? (
-                <Field label="Custom provider" error={form.formState.errors.customProvider?.message}><input className={controlClass} {...form.register("customProvider")} /></Field>
-              ) : null}
               <Field label="Platform Name" error={form.formState.errors.platformName?.message}><input className={controlClass} {...form.register("platformName")} /></Field>
               <Field label="Cost Category" error={form.formState.errors.categoryId?.message}>
                 <select className={controlClass} {...form.register("categoryId")}>{(categories.data ?? []).filter((category) => category.active).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select>

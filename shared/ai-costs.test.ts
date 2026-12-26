@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { aiCostTypeFromBilling, defaultAiCategories, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "./ai-costs";
+import { aiCostTypeFromBilling, aiProviderFormOptions, defaultAiCategories, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "./ai-costs";
+import { AI_PROVIDERS } from "./types";
 
 describe("AI cost helpers", () => {
   it("seeds the dedicated AI categories", () => {
@@ -25,5 +26,11 @@ describe("AI cost helpers", () => {
     expect(aiCostTypeFromBilling("one_time")).toBe("one_time");
     expect(normalizeAiBillingPeriod("", "usage_based")).toBe("usage");
     expect(normalizeAiBillingPeriod("", "recurring")).toBe("monthly");
+  });
+
+  it("keeps listed providers on the form and preserves an existing custom provider option", () => {
+    expect(aiProviderFormOptions()).toEqual([...AI_PROVIDERS]);
+    expect(aiProviderFormOptions("OpenAI")).toEqual([...AI_PROVIDERS]);
+    expect(aiProviderFormOptions("Custom Lab")).toEqual([...AI_PROVIDERS, "Custom Lab"]);
   });
 });

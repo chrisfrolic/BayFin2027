@@ -28,6 +28,14 @@ export function isKnownAiProvider(value: string): value is AiProvider {
   return (AI_PROVIDERS as readonly string[]).includes(value);
 }
 
+/** Dropdown options for the AI Costs form. Existing custom providers stay selectable so edits do not rewrite them. */
+export function aiProviderFormOptions(current?: string | null): string[] {
+  const options: string[] = [...AI_PROVIDERS];
+  const provider = current == null || String(current).trim() === "" ? "" : normalizeAiProvider(current);
+  if (provider && !options.includes(provider)) options.push(provider);
+  return options;
+}
+
 export function normalizeAiBillingType(value: unknown): AiBillingType {
   return typeof value === "string" && (AI_BILLING_TYPES as readonly string[]).includes(value) ? (value as AiBillingType) : "one_time";
 }
