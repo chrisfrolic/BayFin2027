@@ -9,6 +9,7 @@ import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-
 import { periodLabel, previousPeriod } from "@shared/periods";
 import { ALLOCATION_METHODS, COST_TYPES, CURRENCIES, EXPENSE_TYPES, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseLine, type ExpenseRecord, type ExpenseType, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
+import { CostActionRow, CostFilterRow, uniqueFilterValues } from "@/components/cost-toolbar";
 import { CostKpiCard, CostKpiGrid } from "@/components/kpi-card";
 import { DonutChart } from "@/components/charts";
 import { AllocationPills } from "@/components/allocation-pills";
@@ -20,7 +21,7 @@ import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/st
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { allocationDisplayLabel } from "@/lib/allocation-display";
-import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
+import { exportExcel, majorUnits } from "@/lib/export";
 import { expenseKpiTooltips } from "@/lib/kpi-tooltips";
 import { ALLOCATION_LABEL, COST_TYPE_LABEL, EXPENSE_TYPE_LABEL, RECURRENCE_STATUS_LABEL } from "@/lib/labels";
 import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
@@ -54,6 +55,7 @@ interface ExpenseRow {
   currency: string;
   vendor: string;
   description: string;
+  notes: string;
   costType?: CostType;
   recurrenceStatus?: RecurrenceStatus | "";
   allocations: { productId: string; percentBps?: number; amountMinor?: number }[];
@@ -68,6 +70,9 @@ export default function ExpensesPage() {
   const writable = profile ? canWriteAssignedFinancials(profile) : false;
   const productHead = profile ? isProductHead(profile.role) : false;
   const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [vendorFilter, setVendorFilter] = useState("all");
+  const [billingTypeFilter, setBillingTypeFilter] = useState("all");
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<ExpenseRecord | null>(null);
@@ -108,7 +113,9 @@ export default function ExpensesPage() {
     () => buildRows({ company, productHead, productId, parents: postedParents, lines: postedLines }),
     [company, productHead, productId, expenses.data, lines.data],
   );
-  const filtered = tableRows.filter((record) => matchesSearch(record, search, categoryName, productName));
+  const vendors = uniqueFilterValues(tableRows.map((record) => record.vendor));
+  const filtered = tableRows.filter((record) => matchesFilters(record, search, categoryFilter, vendorFilter, billingTypeFilter, categoryName, productName));
+  const filtersActive = Boolean(search || categoryFilter !== "all" || vendorFilter !== "all" || billingTypeFilter !== "all");
   const pageCount = Math.max(1, Math.ceil(filtered.length / 25));
   const visible = filtered.slice(page * 25, page * 25 + 25);
   const analysisRows = scopedExpenseRows(company, productId, postedParents, postedLines);
@@ -141,7 +148,7 @@ export default function ExpensesPage() {
     Description: record.description,
   }));
 
-  useEffect(() => { setPage(0); }, [productId, period, currency, search]);
+  useEffect(() => { setPage(0); }, [productId, period, currency, search, categoryFilter, vendorFilter, billingTypeFilter]);
 
   function start(record?: ExpenseRecord) {
     setEditing(record ?? null);
@@ -337,12 +344,31 @@ export default function ExpensesPage() {
         </Panel>
       </section>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search expenses" className={`${controlClass} max-w-xs`} />
-        <Button variant="secondary" onClick={() => exportCsv(`bayiq-expenses-${period}.csv`, exportRows)}>Export CSV</Button>
+      <CostFilterRow
+        search={search}
+        onSearch={setSearch}
+        searchPlaceholder="Search Expenses"
+        category={categoryFilter}
+        onCategory={setCategoryFilter}
+        categories={(categories.data ?? []).map((category) => ({ id: category.id, name: category.name }))}
+        vendor={vendorFilter}
+        onVendor={setVendorFilter}
+        vendors={vendors}
+        billingType={billingTypeFilter}
+        onBillingType={setBillingTypeFilter}
+        billingTypes={COST_TYPES.map((type) => ({ id: type, label: COST_TYPE_LABEL[type] }))}
+        canClear={filtersActive}
+        onClear={() => {
+          setSearch("");
+          setCategoryFilter("all");
+          setVendorFilter("all");
+          setBillingTypeFilter("all");
+        }}
+      />
+      <CostActionRow>
         <Button variant="secondary" onClick={() => void exportExcel(`bayiq-expenses-${period}.xlsx`, exportRows, "Expenses")}>Export Excel</Button>
-        {writable ? <Button onClick={() => start()}>Add expense</Button> : <span className="text-sm text-[#667085]">Read only</span>}
-      </div>
+        {writable ? <Button onClick={() => start()}>Add Expense</Button> : <span className="text-sm text-[#667085]">Read only</span>}
+      </CostActionRow>
       {writable ? (
         <FinanceImportCard
           title="Import expenses"
@@ -472,6 +498,7 @@ function parentRow(record: ExpenseRecord, productId: string): ExpenseRow {
     currency: record.currency,
     vendor: record.vendor,
     description: record.description,
+    notes: record.notes,
     costType: record.costType,
     recurrenceStatus: record.recurrenceStatus,
     allocations: record.allocations.map((slice) => ({ productId: slice.productId, percentBps: slice.percentBps })),
@@ -550,6 +577,7 @@ function groupLines(lines: ExpenseLine[], productId: string): ExpenseRow[] {
       currency: first.currency,
       vendor: first.vendor,
       description: first.description,
+      notes: "",
       costType: first.costType,
       allocations: visible.map((line) => ({ productId: line.productId, amountMinor: line.amountMinor })),
       parent: null,
@@ -557,10 +585,21 @@ function groupLines(lines: ExpenseLine[], productId: string): ExpenseRow[] {
   });
 }
 
-function matchesSearch(record: ExpenseRow, search: string, categoryName: (id: string) => string, productName: (id: string) => string): boolean {
+function matchesFilters(
+  record: ExpenseRow,
+  search: string,
+  categoryFilter: string,
+  vendorFilter: string,
+  billingTypeFilter: string,
+  categoryName: (id: string) => string,
+  productName: (id: string) => string,
+): boolean {
+  if (categoryFilter !== "all" && record.categoryId !== categoryFilter) return false;
+  if (vendorFilter !== "all" && record.vendor !== vendorFilter) return false;
+  if (billingTypeFilter !== "all" && normalizeCostType(record.costType) !== billingTypeFilter) return false;
   const needle = search.toLowerCase();
   if (!needle) return true;
-  return `${record.name} ${record.vendor} ${record.description} ${categoryName(record.categoryId)} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
+  return `${record.name} ${record.vendor} ${categoryName(record.categoryId)} ${record.description} ${record.notes} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
 }
 
 function safeMinor(value: string): number | null {

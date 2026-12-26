@@ -9,6 +9,7 @@ import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-
 import { periodLabel, previousPeriod } from "@shared/periods";
 import { COST_TYPES, CURRENCIES, MARKETING_CHANNELS, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseType, type MarketingCostRecord, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
+import { CostActionRow, CostFilterRow, uniqueFilterValues } from "@/components/cost-toolbar";
 import { CostKpiCard, CostKpiGrid } from "@/components/kpi-card";
 import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
@@ -20,7 +21,7 @@ import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/st
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { allocatedProductListLabel } from "@/lib/allocation-display";
-import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
+import { exportExcel, majorUnits } from "@/lib/export";
 import { marketingKpiTooltips } from "@/lib/kpi-tooltips";
 import { COST_TYPE_LABEL, MARKETING_CHANNEL_LABEL, RECURRENCE_STATUS_LABEL } from "@/lib/labels";
 import { canWriteAssignedFinancials, hasCompanyAccess, isProductHead } from "@/lib/permissions";
@@ -73,8 +74,8 @@ export default function MarketingCostsPage() {
   const [method, setMethod] = useState<AllocationMethod>("percentage");
   const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [channelFilter, setChannelFilter] = useState("all");
-  const [costTypeFilter, setCostTypeFilter] = useState("all");
+  const [vendorFilter, setVendorFilter] = useState("all");
+  const [billingTypeFilter, setBillingTypeFilter] = useState("all");
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "marketing"], queryFn: listMarketingCategories });
   const usingParents = company && productId === "all";
@@ -105,14 +106,18 @@ export default function MarketingCostsPage() {
     if (productId === "all") return posted;
     return posted.filter((record) => record.productIds.includes(productId));
   }, [costs.data, productId]);
+  const vendors = uniqueFilterValues([
+    ...(usingParents || productHead ? scopedParents.map((record) => record.vendor) : []),
+    ...(!usingParents ? (lines.data ?? []).filter((record) => record.status === "posted").map((record) => record.vendor) : []),
+  ]);
 
   const tableRows = useMemo(() => {
     const query = search.toLowerCase();
-    const matches = (record: { name: string; vendor?: string; description?: string; campaignName?: string; categoryId: string; channel?: string; costType?: string }) => {
+    const matches = (record: { name: string; vendor?: string; description?: string; notes?: string; campaignName?: string; categoryId: string; costType?: string }) => {
       if (categoryFilter !== "all" && record.categoryId !== categoryFilter) return false;
-      if (channelFilter !== "all" && record.channel !== channelFilter) return false;
-      if (costTypeFilter !== "all" && normalizeCostType(record.costType) !== costTypeFilter) return false;
-      return `${record.name} ${record.vendor ?? ""} ${record.description ?? ""} ${record.campaignName ?? ""}`.toLowerCase().includes(query);
+      if (vendorFilter !== "all" && (record.vendor ?? "") !== vendorFilter) return false;
+      if (billingTypeFilter !== "all" && normalizeCostType(record.costType) !== billingTypeFilter) return false;
+      return `${record.name} ${record.vendor ?? ""} ${categoryName(record.categoryId)} ${record.description ?? ""} ${record.notes ?? ""} ${record.campaignName ?? ""}`.toLowerCase().includes(query);
     };
     if (usingParents || productHead) {
       const parents = scopedParents.filter(matches);
@@ -151,7 +156,7 @@ export default function MarketingCostsPage() {
       updatedAt: "",
       costType: normalizeCostType(record.costType),
     }));
-  }, [usingParents, productHead, scopedParents, lines.data, search, categoryFilter, channelFilter, costTypeFilter]);
+  }, [usingParents, productHead, scopedParents, lines.data, search, categoryFilter, vendorFilter, billingTypeFilter, categoryName]);
 
   const analysisRows = usingParents
     ? scopedParents
@@ -389,30 +394,38 @@ export default function MarketingCostsPage() {
         </Panel>
       </section>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search marketing costs" className={`${controlClass} max-w-xs`} />
-        <select className={`${controlClass} max-w-48`} value={categoryFilter} onChange={(event) => { setCategoryFilter(event.target.value); setPage(0); }}>
-          <option value="all">All categories</option>
-          {(categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
-        </select>
-        <select className={`${controlClass} max-w-40`} value={channelFilter} onChange={(event) => { setChannelFilter(event.target.value); setPage(0); }}>
-          <option value="all">All channels</option>
-          {MARKETING_CHANNELS.map((channel) => <option key={channel} value={channel}>{MARKETING_CHANNEL_LABEL[channel]}</option>)}
-        </select>
-        <select className={`${controlClass} max-w-36`} value={costTypeFilter} onChange={(event) => { setCostTypeFilter(event.target.value); setPage(0); }}>
-          <option value="all">All cost types</option>
-          {COST_TYPES.map((type) => <option key={type} value={type}>{COST_TYPE_LABEL[type]}</option>)}
-        </select>
-        <Button variant="secondary" onClick={() => exportCsv(`bayiq-marketing-costs-${period}.csv`, exportRows)}>Export CSV</Button>
+      <CostFilterRow
+        search={search}
+        onSearch={(value) => { setSearch(value); setPage(0); }}
+        searchPlaceholder="Search Marketing Costs"
+        category={categoryFilter}
+        onCategory={(value) => { setCategoryFilter(value); setPage(0); }}
+        categories={(categories.data ?? []).map((category) => ({ id: category.id, name: category.name }))}
+        vendor={vendorFilter}
+        onVendor={(value) => { setVendorFilter(value); setPage(0); }}
+        vendors={vendors}
+        billingType={billingTypeFilter}
+        onBillingType={(value) => { setBillingTypeFilter(value); setPage(0); }}
+        billingTypes={COST_TYPES.map((type) => ({ id: type, label: COST_TYPE_LABEL[type] }))}
+        canClear={Boolean(search || categoryFilter !== "all" || vendorFilter !== "all" || billingTypeFilter !== "all")}
+        onClear={() => {
+          setSearch("");
+          setCategoryFilter("all");
+          setVendorFilter("all");
+          setBillingTypeFilter("all");
+          setPage(0);
+        }}
+      />
+      <CostActionRow>
         <Button variant="secondary" onClick={() => void exportExcel(`bayiq-marketing-costs-${period}.xlsx`, exportRows, "Marketing Costs")}>Export Excel</Button>
-        {writable && (usingParents || productHead) ? <Button onClick={() => start()}>Add marketing cost</Button> : null}
+        {writable && (usingParents || productHead) ? <Button onClick={() => start()}>Add Marketing Cost</Button> : null}
         {writable && !usingParents && !productHead ? <span className="text-sm text-[#667085]">Choose All products to edit shared marketing costs.</span> : null}
         {!writable ? <span className="text-sm text-[#667085]">Read only</span> : null}
-      </div>
+      </CostActionRow>
       {writable ? (
         <FinanceImportCard
           title="Import marketing costs"
-          instructions="Columns: Date or Month, Product, Marketing Category, Channel, Campaign, Vendor, Cost Type, Description, Amount, Currency, Payment Status. Cost Type is One Time or Recurring. Use Allocations for shared costs, for example BayEngage 50%; BayRewards 30%; InboxEagle 20%. Rows must match the selected month and product filter."
+          instructions="Cost Type is One Time or Recurring. Rows must match the selected month and product filter."
           templateName="bayiq-marketing-cost-import-template.xlsx"
           templateRows={MARKETING_TEMPLATE_ROWS}
           previewColumns={["Date", "Name", "Category", "Amount", "Currency", "Product"]}

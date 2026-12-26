@@ -7,7 +7,8 @@ import { z } from "zod";
 import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "@shared/money";
 import { periodLabel, previousPeriod } from "@shared/periods";
 import { infrastructureCategoryKey, infrastructureCategoryLabel } from "@shared/infrastructure-categories";
-import { CURRENCIES, type AllocationMethod, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
+import { COST_TYPES, CURRENCIES, type AllocationMethod, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
+import { CostActionRow, CostFilterRow, uniqueFilterValues } from "@/components/cost-toolbar";
 import { CostKpiCard, CostKpiGrid } from "@/components/kpi-card";
 import { DonutChart } from "@/components/charts";
 import { AllocationPills } from "@/components/allocation-pills";
@@ -19,8 +20,9 @@ import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/st
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { allocationDisplayLabel } from "@/lib/allocation-display";
-import { exportCsv, majorUnits } from "@/lib/export";
+import { exportExcel, majorUnits } from "@/lib/export";
 import { infrastructureKpiTooltips } from "@/lib/kpi-tooltips";
+import { COST_TYPE_LABEL } from "@/lib/labels";
 import { getSummary, listInfrastructureCategories, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
 import { canViewCompanyInfrastructure, canWriteInfrastructure, hasCompanyAccess, infrastructureLineProductIds, isProductHead, ownsAssignedProducts } from "@/lib/permissions";
 import { controlClass, errorMessage } from "@/lib/utils";
@@ -45,6 +47,8 @@ interface InfraRow {
   amountMinor: number;
   currency: string;
   vendor: string;
+  description: string;
+  notes: string;
   allocations: { productId: string; percentBps?: number; amountMinor?: number }[];
   parent: InfrastructureCost | null;
 }
@@ -58,6 +62,9 @@ export default function InfrastructurePage() {
   const productHead = profile ? isProductHead(profile.role) : false;
   const companyLineView = profile ? hasCompanyAccess(profile) && !companyBills : false;
   const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [vendorFilter, setVendorFilter] = useState("all");
+  const [billingTypeFilter, setBillingTypeFilter] = useState("all");
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<InfrastructureCost | null>(null);
@@ -100,7 +107,9 @@ export default function InfrastructurePage() {
     }),
     [companyBills, productHead, companyLineView, productId, records.data, lines.data],
   );
-  const filtered = tableRows.filter((record) => matchesSearch(record, search, productName, categoryName));
+  const vendors = uniqueFilterValues(tableRows.map((record) => record.vendor));
+  const filtered = tableRows.filter((record) => matchesFilters(record, search, categoryFilter, vendorFilter, billingTypeFilter, productName, categoryName));
+  const filtersActive = Boolean(search || categoryFilter !== "all" || vendorFilter !== "all" || billingTypeFilter !== "all");
   const analysisRows = scopedInfraRows(companyBills, productId, postedParents, postedLines);
   const totalAmountMinor = analysisRows.reduce((sum, record) => sum + record.amountMinor, 0);
   const previousTotal = scopedInfraRows(companyBills, productId, previousParents, previousPostedLines).reduce((sum, record) => sum + record.amountMinor, 0);
@@ -127,7 +136,7 @@ export default function InfrastructurePage() {
     Vendor: record.vendor,
   }));
 
-  useEffect(() => { setPage(0); }, [productId, period, currency, search]);
+  useEffect(() => { setPage(0); }, [productId, period, currency, search, categoryFilter, vendorFilter, billingTypeFilter]);
 
   function start(record?: InfrastructureCost) {
     setEditing(record ?? null);
@@ -222,11 +231,31 @@ export default function InfrastructurePage() {
         </Panel>
       </section>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Search infrastructure" className={`${controlClass} max-w-xs`} />
-        <Button variant="secondary" onClick={() => exportCsv(`bayiq-infrastructure-${period}.csv`, exportRows)}>Export CSV</Button>
-        {writable ? <Button onClick={() => start()}>Add infrastructure cost</Button> : <span className="text-sm text-[#667085]">Read only</span>}
-      </div>
+      <CostFilterRow
+        search={search}
+        onSearch={setSearch}
+        searchPlaceholder="Search Infrastructure Costs"
+        category={categoryFilter}
+        onCategory={setCategoryFilter}
+        categories={(categories.data ?? []).map((category) => ({ id: category.id, name: category.name }))}
+        vendor={vendorFilter}
+        onVendor={setVendorFilter}
+        vendors={vendors}
+        billingType={billingTypeFilter}
+        onBillingType={setBillingTypeFilter}
+        billingTypes={COST_TYPES.map((type) => ({ id: type, label: COST_TYPE_LABEL[type] }))}
+        canClear={filtersActive}
+        onClear={() => {
+          setSearch("");
+          setCategoryFilter("all");
+          setVendorFilter("all");
+          setBillingTypeFilter("all");
+        }}
+      />
+      <CostActionRow>
+        <Button variant="secondary" onClick={() => void exportExcel(`bayiq-infrastructure-${period}.xlsx`, exportRows, "Infrastructure Costs")}>Export Excel</Button>
+        {writable ? <Button onClick={() => start()}>Add Infrastructure Cost</Button> : <span className="text-sm text-[#667085]">Read only</span>}
+      </CostActionRow>
       {filtered.length === 0 ? <EmptyState title={`No infrastructure costs for ${periodLabel(period)}`} body={writable ? "Add AWS, Firebase, hosting, and other platform costs, then allocate them across products." : "Allocated infrastructure shares for the selected product scope will appear here."} /> : (
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[860px] text-sm">
@@ -332,6 +361,8 @@ function parentRow(record: InfrastructureCost, productId: string): InfraRow {
     amountMinor: productId === "all" ? record.amountMinor : allocatedAmount(record, productId),
     currency: record.currency,
     vendor: record.vendor,
+    description: record.description,
+    notes: record.notes,
     allocations: record.allocations.map((slice) => ({ productId: slice.productId, percentBps: slice.percentBps })),
     parent: record,
   };
@@ -403,6 +434,8 @@ function groupLines(lines: InfrastructureLine[], productId: string, derivePercen
       amountMinor,
       currency: first.currency,
       vendor: first.vendor,
+      description: first.description,
+      notes: "",
       allocations: visible.map((line) => ({
         productId: line.productId,
         percentBps: derivePercent && basis !== 0 ? Math.round((line.amountMinor * 10_000) / basis) : undefined,
@@ -413,10 +446,21 @@ function groupLines(lines: InfrastructureLine[], productId: string, derivePercen
   });
 }
 
-function matchesSearch(record: InfraRow, search: string, productName: (id: string) => string, categoryName: (id: string) => string): boolean {
+function matchesFilters(
+  record: InfraRow,
+  search: string,
+  categoryFilter: string,
+  vendorFilter: string,
+  billingTypeFilter: string,
+  productName: (id: string) => string,
+  categoryName: (id: string) => string,
+): boolean {
+  if (categoryFilter !== "all" && infrastructureCategoryKey(record.infraCategory) !== infrastructureCategoryKey(categoryFilter) && record.infraCategory !== categoryFilter) return false;
+  if (vendorFilter !== "all" && record.vendor !== vendorFilter) return false;
+  if (billingTypeFilter !== "all" && billingTypeFilter !== "one_time") return false;
   const needle = search.toLowerCase();
   if (!needle) return true;
-  return `${record.name} ${record.vendor} ${categoryName(record.infraCategory)} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
+  return `${record.name} ${record.vendor} ${categoryName(record.infraCategory)} ${record.description} ${record.notes} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
 }
 
 function safe(value: string): number | null {
