@@ -9,6 +9,7 @@ import { currentPeriod } from "@shared/periods";
 import { allocationSliceForProduct, commonEmployeeGroupName, compareEmployeeCostNames, employeeAllocatedToProduct, visibleEmployeeCostDesignation } from "@shared/employee-costs";
 import { findExistingImportMatch, parseEmployeeImportRows } from "@shared/employee-import";
 import { CURRENCIES, EMPLOYMENT_STATUSES, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type UserProfile } from "@shared/types";
+import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -186,7 +187,7 @@ export default function EmployeesPage() {
         createdAt: editing?.createdAt ?? new Date().toISOString(),
         createdBy: editing?.createdBy ?? profile.id,
       }, profile.id);
-      await client.invalidateQueries({ queryKey: ["employees"] });
+      await client.invalidateQueries();
       toast.success(editing ? "Employee updated" : "Employee added");
       setOpen(false);
     } catch (error) {
@@ -464,7 +465,7 @@ export default function EmployeesPage() {
                     <td className="w-[1%] px-3 py-3.5 text-right tabular-nums whitespace-nowrap">{formatMoney(register ? team.monthlyCostMinor : slice?.amountMinor ?? 0, currency)}</td>
                     {register || showSharePercent ? (
                     <td className={`px-3 py-3.5 ${register ? "w-[32%]" : "w-[1%] text-right tabular-nums whitespace-nowrap"}`}>
-                      {register ? <AllocationPills allocations={team.allocations} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}
+                      {register ? <AllocationPills allocations={team.allocations} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : (slice?.percentBps ?? 0) > 0 ? `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%` : "—"}
                     </td>
                     ) : null}
                     <td className="w-[1%] px-3 py-3.5 text-right whitespace-nowrap">
@@ -486,7 +487,7 @@ export default function EmployeesPage() {
                   <td className="w-[1%] px-3 py-3.5 text-right tabular-nums whitespace-nowrap">{formatMoney(register ? employee.monthlyCostMinor : slice?.amountMinor ?? 0, register ? employee.currency : currency)}</td>
                   {register || showSharePercent ? (
                   <td className={`px-3 py-3.5 ${register ? "w-[32%]" : "w-[1%] text-right tabular-nums whitespace-nowrap"}`}>
-                    {register ? <AllocationPills allocations={allocation?.allocations ?? []} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%`}
+                    {register ? <AllocationPills allocations={allocation?.allocations ?? []} productName={(id) => products.data?.find((product) => product.id === id)?.name ?? id} /> : (slice?.percentBps ?? 0) > 0 ? `${((slice?.percentBps ?? 0) / 100).toFixed(0)}%` : "—"}
                   </td>
                   ) : null}
                   <td className="w-[1%] px-3 py-3.5 text-right whitespace-nowrap">
@@ -544,7 +545,7 @@ export default function EmployeesPage() {
                 <Field label="Currency"><select className={controlClass} {...form.register("currency")}>{CURRENCIES.map((item) => <option key={item}>{item}</option>)}</select></Field>
               </>
             )}
-            {commonMode ? <div className="md:col-span-2"><AllocationEditor products={productChoices} amountMinor={safeCommonMonthlyCost(form.watch("monthlyCost"))} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} /></div> : null}
+            {commonMode ? <div className="md:col-span-2"><AllocationEditor products={productChoices} amountMinor={safeCommonMonthlyCost(form.watch("monthlyCost"))} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} lockMethod /></div> : null}
             <DialogFooter>
               <Button type="button" variant="secondary" onClick={() => { setOpen(false); setEditingCommon(false); setEditingCommonRecord(null); }}>Cancel</Button>
               <Button disabled={pending} type="submit">{pending ? "Saving…" : commonMode ? "Save common employees" : "Save employee"}</Button>
@@ -555,7 +556,7 @@ export default function EmployeesPage() {
       <Dialog open={!!allocating} onOpenChange={(next) => { if (!next) setAllocating(null); }}>
         <DialogContent>
           <DialogHeader title={`Allocate ${allocating?.name ?? ""}`} description={`${period} · ${allocating ? formatMoney(allocating.monthlyCostMinor, allocating.currency) : ""} · percentages must total 100.`} />
-          {allocating ? <AllocationEditor products={productChoices} amountMinor={allocating.monthlyCostMinor} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} /> : null}
+          {allocating ? <AllocationEditor products={productChoices} amountMinor={allocating.monthlyCostMinor} expenseType="shared" method="percentage" onMethod={() => undefined} rows={rows} onRows={setRows} revenueWeights={weights} lockMethod /> : null}
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={() => setAllocating(null)}>Cancel</Button>
             <Button disabled={pending} onClick={() => void saveSplit()}>{pending ? "Saving…" : "Save allocation"}</Button>
@@ -646,19 +647,6 @@ function ProductEmployeeCosts({ profile }: { profile: UserProfile }) {
 
 function Mini({ label, value }: { label: string; value: string }) {
   return <article className="rounded-2xl border border-[#E6E8EF] bg-white p-4"><p className="text-xs text-[#667085]">{label}</p><p className="mt-1 text-lg font-semibold tabular-nums">{value}</p></article>;
-}
-
-function AllocationPills({ allocations, productName }: { allocations: { productId: string; percentBps: number }[]; productName: (id: string) => string }) {
-  if (allocations.length === 0) return <span className="text-[#667085]">Not allocated</span>;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {allocations.map((item) => (
-        <span key={item.productId} className="inline-flex items-center rounded-md border border-[#E6E8EF] bg-[#F8F9FC] px-2 py-0.5 text-xs leading-5 whitespace-nowrap text-[#344054]">
-          {productName(item.productId)} {(item.percentBps / 100).toFixed(0)}%
-        </span>
-      ))}
-    </div>
-  );
 }
 
 function previous(period: string) {

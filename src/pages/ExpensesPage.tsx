@@ -11,6 +11,7 @@ import { ALLOCATION_METHODS, COST_TYPES, CURRENCIES, EXPENSE_TYPES, RECURRENCE_S
 import { FinanceImportCard } from "@/components/finance-import";
 import { KpiInfo } from "@/components/kpi-card";
 import { DonutChart } from "@/components/charts";
+import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/
 import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
+import { allocationDisplayLabel } from "@/lib/allocation-display";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { expenseKpiTooltips } from "@/lib/kpi-tooltips";
 import { ALLOCATION_LABEL, COST_TYPE_LABEL, EXPENSE_TYPE_LABEL, RECURRENCE_STATUS_LABEL } from "@/lib/labels";
@@ -54,7 +56,7 @@ interface ExpenseRow {
   description: string;
   costType?: CostType;
   recurrenceStatus?: RecurrenceStatus | "";
-  allocations: { productId: string; percentBps?: number }[];
+  allocations: { productId: string; percentBps?: number; amountMinor?: number }[];
   parent: ExpenseRecord | null;
 }
 
@@ -133,7 +135,7 @@ export default function ExpensesPage() {
     Category: categoryName(record.categoryId),
     Amount: majorUnits(record.amountMinor),
     Currency: record.currency,
-    Product: allocationLabel(record.allocations, productName),
+    Product: allocationDisplayLabel(record.allocations, productName),
     Vendor: record.vendor,
     "Cost Type": COST_TYPE_LABEL[normalizeCostType(record.costType)],
     Description: record.description,
@@ -348,7 +350,7 @@ export default function ExpensesPage() {
           templateName="bayiq-expense-import-template.xlsx"
           templateRows={EXPENSE_TEMPLATE_ROWS}
           previewColumns={["Date", "Name", "Category", "Amount", "Currency", "Product"]}
-          previewRows={parsedImport.records.map((row) => [row.transactionDate, row.name, categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, allocationLabel(row.allocations, productName)])}
+          previewRows={parsedImport.records.map((row) => [row.transactionDate, row.name, categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, allocationDisplayLabel(row.allocations, productName)])}
           errors={parsedImport.errors}
           pending={pending}
           onRows={(rows) => { setImportRows(rows); setImportSummary(""); }}
@@ -562,7 +564,7 @@ function groupLines(lines: ExpenseLine[], productId: string): ExpenseRow[] {
       vendor: first.vendor,
       description: first.description,
       costType: first.costType,
-      allocations: visible.map((line) => ({ productId: line.productId })),
+      allocations: visible.map((line) => ({ productId: line.productId, amountMinor: line.amountMinor })),
       parent: null,
     };
   });
@@ -572,24 +574,6 @@ function matchesSearch(record: ExpenseRow, search: string, categoryName: (id: st
   const needle = search.toLowerCase();
   if (!needle) return true;
   return `${record.name} ${record.vendor} ${record.description} ${categoryName(record.categoryId)} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
-}
-
-function allocationLabel(allocations: { productId: string; percentBps?: number }[], productName: (id: string) => string): string {
-  if (allocations.length === 0) return "Not allocated";
-  return allocations.map((item) => item.percentBps != null ? `${productName(item.productId)} ${(item.percentBps / 100).toFixed(0)}%` : productName(item.productId)).join("; ");
-}
-
-function AllocationPills({ allocations, productName }: { allocations: { productId: string; percentBps?: number }[]; productName: (id: string) => string }) {
-  if (allocations.length === 0) return <span className="text-[#667085]">Not allocated</span>;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {allocations.map((item) => (
-        <span key={item.productId} className="inline-flex items-center rounded-md border border-[#E6E8EF] bg-[#F8F9FC] px-2 py-0.5 text-xs leading-5 whitespace-nowrap text-[#344054]">
-          {productName(item.productId)}{item.percentBps != null ? ` ${(item.percentBps / 100).toFixed(0)}%` : ""}
-        </span>
-      ))}
-    </div>
-  );
 }
 
 function safeMinor(value: string): number | null {

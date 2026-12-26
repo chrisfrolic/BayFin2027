@@ -14,6 +14,7 @@ import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normal
 import { currentPeriod } from "@shared/periods";
 import type { Category, AiCostLine, AiCostRecord, UserProfile } from "@shared/types";
 import { database } from "@/lib/firebase";
+import { assertAllocationSlices } from "@shared/finance";
 import { currentProfile, newId, recomputePeriod, requireAssignedWriter, requireSelectableCategory, saveCategory } from "@/services/api";
 
 export { newId };
@@ -405,6 +406,7 @@ export async function ensureRecurringAiCosts(currency: string, period: string): 
 }
 
 export async function saveAiCost(input: AiWrite & { applyScope?: "month" | "future" | "copy" }, actor: string): Promise<void> {
+  assertAllocationSlices(input.amountMinor, input.allocations, input.expenseType === "company");
   await requireAssignedWriter(input.allocations.map((slice) => slice.productId));
   const now = new Date().toISOString();
   const applyScope = input.applyScope ?? "month";

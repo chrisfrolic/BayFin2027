@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
+import { allocatedProductNames, isVisibleAllocation } from "@/lib/allocation-display";
 import { combineAssigned } from "@/lib/combine";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { infrastructureCategoryLabel, infrastructureCategoryMatches } from "@shared/infrastructure-categories";
@@ -138,13 +139,13 @@ export default function ReportsPage() {
             Category: infrastructureCategoryLabel(record.infraCategory, infrastructureNames),
             Amount: majorUnits(record.amountMinor),
             Currency: record.currency,
-            Products: record.productIds.map(productName).join(", "),
+            Products: allocatedProductNames(record, productName),
           }));
         }
         const visible = hasCompanyAccess(profile) ? (await listProducts()).map((product) => product.id) : profile.productIds;
         const ids = infrastructureLineProductIds(profile, productId, visible);
         const groups = await Promise.all(periods.map((item) => listInfrastructureLines(currency, item, ids)));
-        return groups.flat().filter((record) => record.status === "posted" && infrastructureCategoryMatches(record.infraCategory, categoryId)).map((record) => ({
+        return groups.flat().filter((record) => record.status === "posted" && record.amountMinor !== 0 && infrastructureCategoryMatches(record.infraCategory, categoryId)).map((record) => ({
           Date: record.transactionDate,
           Period: record.financialPeriod,
           Name: record.name,
@@ -169,7 +170,7 @@ export default function ReportsPage() {
             });
           }
           if (report === "marketing-products") {
-            return posted.flatMap((record) => record.allocations.filter((slice) => productId === "all" || slice.productId === productId).map((slice) => ({
+            return posted.flatMap((record) => record.allocations.filter((slice) => (productId === "all" || slice.productId === productId) && isVisibleAllocation(slice)).map((slice) => ({
               Period: record.financialPeriod,
               Product: productName(slice.productId),
               Name: record.name,
@@ -204,11 +205,11 @@ export default function ReportsPage() {
             "Cost Type": COST_TYPE_LABEL[normalizeCostType(record.costType)],
             Amount: majorUnits(record.amountMinor),
             Currency: record.currency,
-            Products: record.productIds.map(productName).join(", "),
+            Products: allocatedProductNames(record, productName),
           }));
         }
         const groups = await Promise.all(periods.map((item) => listMarketingCostLines(currency, item, ids)));
-        const posted = groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId));
+        const posted = groups.flat().filter((record) => record.status === "posted" && record.amountMinor !== 0 && (categoryId === "all" || record.categoryId === categoryId));
         if (report === "marketing-categories") {
           const totals = new Map<string, number>();
           for (const record of posted) totals.set(`${record.financialPeriod}|${record.categoryId}`, (totals.get(`${record.financialPeriod}|${record.categoryId}`) ?? 0) + record.amountMinor);
@@ -265,7 +266,7 @@ export default function ReportsPage() {
             });
           }
           if (report === "ai-products") {
-            return posted.flatMap((record) => record.allocations.filter((slice) => productId === "all" || slice.productId === productId).map((slice) => ({
+            return posted.flatMap((record) => record.allocations.filter((slice) => (productId === "all" || slice.productId === productId) && isVisibleAllocation(slice)).map((slice) => ({
               Period: record.financialPeriod,
               Product: productName(slice.productId),
               Name: record.platformName || record.name,
@@ -292,11 +293,11 @@ export default function ReportsPage() {
             "Billing Type": AI_BILLING_TYPE_LABEL[normalizeAiBillingType(record.billingType)],
             Amount: majorUnits(record.amountMinor),
             Currency: record.currency,
-            Products: record.productIds.map(productName).join(", "),
+            Products: allocatedProductNames(record, productName),
           }));
         }
         const groups = await Promise.all(periods.map((item) => listAiCostLines(currency, item, ids)));
-        const posted = groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId));
+        const posted = groups.flat().filter((record) => record.status === "posted" && record.amountMinor !== 0 && (categoryId === "all" || record.categoryId === categoryId));
         if (report === "ai-categories") {
           const totals = new Map<string, number>();
           for (const record of posted) totals.set(`${record.financialPeriod}|${record.categoryId}`, (totals.get(`${record.financialPeriod}|${record.categoryId}`) ?? 0) + record.amountMinor);
@@ -334,7 +335,7 @@ export default function ReportsPage() {
         if (!company) {
           const ids = productId === "all" ? profile.productIds : (profile.productIds.includes(productId) ? [productId] : []);
           const groups = await Promise.all(periods.map((item) => listExpenseLines(currency, item, ids)));
-          return groups.flat().filter((record) => record.status === "posted" && (categoryId === "all" || record.categoryId === categoryId)).map((record) => ({
+          return groups.flat().filter((record) => record.status === "posted" && record.amountMinor !== 0 && (categoryId === "all" || record.categoryId === categoryId)).map((record) => ({
             Date: record.transactionDate,
             Period: record.financialPeriod,
             Name: record.name,
@@ -352,7 +353,7 @@ export default function ReportsPage() {
           Category: categoryLabel(record.categoryId, names),
           Amount: majorUnits(record.amountMinor),
           Currency: record.currency,
-          Products: record.productIds.map(productName).join(", "),
+          Products: allocatedProductNames(record, productName),
         }));
       }
       if (salaryRegisterVisible(profile, productId)) {
@@ -385,7 +386,7 @@ export default function ReportsPage() {
       const commonHeadcountById = showCommonHeadcount
         ? new Map((await Promise.all(periods.map((item) => listCommonEmployeeCosts(currency, item)))).flat().map((team) => [team.id, team.headcount]))
         : undefined;
-      return shares.flat().map((line) => ({
+      return shares.flat().filter((line) => line.amountMinor !== 0).map((line) => ({
         Period: line.financialPeriod,
         Product: productName(line.productId),
         "Employee ID": line.employeeCode,

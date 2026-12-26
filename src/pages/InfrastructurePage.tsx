@@ -10,6 +10,7 @@ import { infrastructureCategoryKey, infrastructureCategoryLabel } from "@shared/
 import { CURRENCIES, type AllocationMethod, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
 import { KpiInfo } from "@/components/kpi-card";
 import { DonutChart } from "@/components/charts";
+import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/
 import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
+import { allocationDisplayLabel } from "@/lib/allocation-display";
 import { exportCsv, majorUnits } from "@/lib/export";
 import { infrastructureKpiTooltips } from "@/lib/kpi-tooltips";
 import { getSummary, listInfrastructureCategories, listInfrastructure, listInfrastructureLines, listProducts, newId, saveInfrastructure, voidInfrastructure } from "@/services/api";
@@ -43,7 +45,7 @@ interface InfraRow {
   amountMinor: number;
   currency: string;
   vendor: string;
-  allocations: { productId: string; percentBps?: number }[];
+  allocations: { productId: string; percentBps?: number; amountMinor?: number }[];
   parent: InfrastructureCost | null;
 }
 
@@ -120,7 +122,7 @@ export default function InfrastructurePage() {
     Name: record.name,
     Category: infrastructureCategoryLabel(record.infraCategory, categories.data ?? []),
     Amount: majorUnits(record.amountMinor),
-    Product: allocationLabel(record.allocations, productName),
+    Product: allocationDisplayLabel(record.allocations, productName),
     Currency: record.currency,
     Vendor: record.vendor,
   }));
@@ -417,6 +419,7 @@ function groupLines(lines: InfrastructureLine[], productId: string, derivePercen
       allocations: visible.map((line) => ({
         productId: line.productId,
         percentBps: derivePercent && basis !== 0 ? Math.round((line.amountMinor * 10_000) / basis) : undefined,
+        amountMinor: line.amountMinor,
       })),
       parent: null,
     };
@@ -427,24 +430,6 @@ function matchesSearch(record: InfraRow, search: string, productName: (id: strin
   const needle = search.toLowerCase();
   if (!needle) return true;
   return `${record.name} ${record.vendor} ${categoryName(record.infraCategory)} ${record.allocations.map((item) => productName(item.productId)).join(" ")}`.toLowerCase().includes(needle);
-}
-
-function allocationLabel(allocations: { productId: string; percentBps?: number }[], productName: (id: string) => string): string {
-  if (allocations.length === 0) return "Not allocated";
-  return allocations.map((item) => item.percentBps != null ? `${productName(item.productId)} ${(item.percentBps / 100).toFixed(0)}%` : productName(item.productId)).join("; ");
-}
-
-function AllocationPills({ allocations, productName }: { allocations: { productId: string; percentBps?: number }[]; productName: (id: string) => string }) {
-  if (allocations.length === 0) return <span className="text-[#667085]">Not allocated</span>;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {allocations.map((item) => (
-        <span key={item.productId} className="inline-flex items-center rounded-md border border-[#E6E8EF] bg-[#F8F9FC] px-2 py-0.5 text-xs leading-5 whitespace-nowrap text-[#344054]">
-          {productName(item.productId)}{item.percentBps != null ? ` ${(item.percentBps / 100).toFixed(0)}%` : ""}
-        </span>
-      ))}
-    </div>
-  );
 }
 
 function safe(value: string): number | null {

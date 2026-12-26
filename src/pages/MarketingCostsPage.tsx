@@ -10,6 +10,7 @@ import { periodLabel, previousPeriod } from "@shared/periods";
 import { COST_TYPES, CURRENCIES, MARKETING_CHANNELS, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseType, type MarketingCostRecord, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
 import { KpiInfo } from "@/components/kpi-card";
+import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { DonutChart } from "@/components/charts";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
@@ -18,6 +19,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/
 import { EmptyState, ErrorNote, LoadingBlock, Pagination } from "@/components/states";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
+import { allocatedProductListLabel } from "@/lib/allocation-display";
 import { exportCsv, exportExcel, majorUnits } from "@/lib/export";
 import { marketingKpiTooltips } from "@/lib/kpi-tooltips";
 import { COST_TYPE_LABEL, MARKETING_CHANNEL_LABEL, RECURRENCE_STATUS_LABEL } from "@/lib/labels";
@@ -119,7 +121,7 @@ export default function MarketingCostsPage() {
       const shared = (lines.data ?? []).filter((record) => record.status === "posted" && !owned.has(record.marketingCostId || record.expenseId) && matches(record)).map((record) => ({
         ...record,
         id: record.marketingCostId || record.expenseId,
-        allocations: [],
+        allocations: record.productId ? [{ productId: record.productId, amountMinor: record.amountMinor }] : [],
         lineIds: [],
         notes: "",
         expenseType: "direct" as const,
@@ -137,7 +139,7 @@ export default function MarketingCostsPage() {
     }
     return (lines.data ?? []).filter((record) => record.status === "posted" && matches(record)).map((record) => ({
       ...record,
-      allocations: [],
+      allocations: record.productId ? [{ productId: record.productId, amountMinor: record.amountMinor }] : [],
       lineIds: [],
       notes: "",
       expenseType: "direct" as const,
@@ -187,7 +189,7 @@ export default function MarketingCostsPage() {
     Campaign: record.campaignName || "",
     Amount: majorUnits(record.amountMinor),
     Currency: record.currency,
-    Product: "productId" in record && record.productId ? productName(record.productId) : "productIds" in record ? record.productIds.map(productName).join(", ") : "",
+    Product: allocatedProductListLabel(record, productName),
     Vendor: record.vendor,
     "Cost Type": COST_TYPE_LABEL[normalizeCostType(record.costType)],
     Description: record.description,
@@ -222,15 +224,15 @@ export default function MarketingCostsPage() {
     try {
       const amountMinor = parseMoneyToMinor(values.amount);
       if (amountMinor === 0) throw new Error("Amount cannot be zero.");
-      const expenseType: ExpenseType = allocatedCount === 0 ? "company" : allocatedCount === 1 ? "direct" : "shared";
-      if (productHead && expenseType === "company") throw new Error("Allocate this marketing cost to one or more assigned products.");
+      if (productHead && allocatedCount === 0) throw new Error("Allocate this marketing cost to one or more assigned products.");
       const allocations = rowsToAllocation({
         amountMinor,
-        expenseType,
-        method: expenseType === "direct" ? "direct" : method,
+        expenseType: allocatedCount === 0 ? "company" : "shared",
+        method,
         rows,
         revenueWeights: weights,
       });
+      const expenseType: ExpenseType = allocations.length === 0 ? "company" : allocations.length === 1 ? "direct" : "shared";
       setPending(true);
       await saveMarketingCost({
         id: editing?.id ?? newId("marketing_costs"),
@@ -414,7 +416,7 @@ export default function MarketingCostsPage() {
           templateName="bayiq-marketing-cost-import-template.xlsx"
           templateRows={MARKETING_TEMPLATE_ROWS}
           previewColumns={["Date", "Name", "Category", "Amount", "Currency", "Product"]}
-          previewRows={parsedImport.records.map((row) => [row.transactionDate, row.name, categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, row.allocations.map((slice) => productName(slice.productId)).join(", ")])}
+          previewRows={parsedImport.records.map((row) => [row.transactionDate, row.name, categoryName(row.categoryId), majorUnits(row.amountMinor), row.currency, allocatedProductListLabel(row, productName)])}
           errors={parsedImport.errors}
           pending={pending}
           onRows={(next) => { setImportRows(next); setImportSummary(""); }}
@@ -436,7 +438,7 @@ export default function MarketingCostsPage() {
                   <td className="px-3 py-3">{categoryName(record.categoryId)}</td>
                   <td className="px-3 py-3">{MARKETING_CHANNEL_LABEL[record.channel ?? "other"]}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
-                  <td className="px-3 py-3">{(record.productIds ?? []).length > 0 ? record.productIds.map(productName).join(", ") : "Unallocated"}</td>
+                  <td className="px-3 py-3"><AllocationPills allocations={"allocations" in record && record.allocations.length > 0 ? record.allocations : (record.productIds ?? []).map((id) => ({ productId: id }))} productName={productName} emptyLabel="Unallocated" /></td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
                   <td className="px-3 py-3">{COST_TYPE_LABEL[normalizeCostType(record.costType)]}{normalizeCostType(record.costType) === "recurring" && "recurrenceStatus" in record && record.recurrenceStatus ? ` · ${RECURRENCE_STATUS_LABEL[normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") || "active"]}` : ""}</td>
                   <td className="px-3 py-3 text-right">

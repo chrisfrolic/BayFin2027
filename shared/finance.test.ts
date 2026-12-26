@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPeriodSummary, prepareAllocation, productView, splitByBasisPoints } from "./finance";
+import { assertAllocationSlices, buildPeriodSummary, prepareAllocation, productView, splitByBasisPoints } from "./finance";
 import { ILLUSTRATIVE_INFRA, ILLUSTRATIVE_PRODUCTS, INFRA_SPLIT_BPS, productExpenseMinor } from "./illustrative";
 import { formatBps, formatDelta, formatMoney, parseMoneyToMinor, percentChangeBps, ratioBps } from "./money";
 import { financialYearPeriods, periodsBetween, shiftPeriod } from "./periods";
@@ -90,6 +90,18 @@ describe("allocations", () => {
       ],
     });
     expect(manual.reduce((sum, slice) => sum + slice.amountMinor, 0)).toBe(-100);
+  });
+
+  it("rejects allocation slices that do not reconcile to the parent amount", () => {
+    expect(() => assertAllocationSlices(10_000, [
+      { productId: "a", percentBps: 5000, amountMinor: 4000 },
+      { productId: "b", percentBps: 5000, amountMinor: 4000 },
+    ])).toThrow(/equal the transaction amount/);
+    expect(() => assertAllocationSlices(10_000, [
+      { productId: "a", percentBps: 10_000, amountMinor: 10_000 },
+      { productId: "a", percentBps: 0, amountMinor: 0 },
+    ])).toThrow(/once/);
+    expect(() => assertAllocationSlices(10_000, [], true)).not.toThrow();
   });
 });
 

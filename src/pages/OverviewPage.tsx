@@ -127,17 +127,17 @@ export default function OverviewPage() {
           const [allocations, employees, commons] = await Promise.all([listAllocations(currency, period), listEmployees(), listCommonEmployeeCosts(currency, period)]);
           const employeeNames = new Map(employees.map((employee) => [employee.id, employee.name]));
           const rows = allocations.flatMap((allocation) =>
-            allocation.allocations.map((slice) => ({ label: `${employeeNames.get(allocation.employeeId) ?? "Employee"} · ${productName(slice.productId)}`, amount: slice.amountMinor })),
+            allocation.allocations.filter((slice) => slice.percentBps > 0).map((slice) => ({ label: `${employeeNames.get(allocation.employeeId) ?? "Employee"} · ${productName(slice.productId)}`, amount: slice.amountMinor })),
           );
           for (const team of commons) {
-            rows.push(...team.allocations.map((slice) => ({ label: `${team.name} · ${productName(slice.productId)}`, amount: slice.amountMinor })));
+            rows.push(...team.allocations.filter((slice) => slice.percentBps > 0).map((slice) => ({ label: `${team.name} · ${productName(slice.productId)}`, amount: slice.amountMinor })));
           }
           return rows;
         }
         const ids = employeeShareProductIds(profile, productId);
         if (ids.length === 0) return [{ label: "Individual employee shares are limited to the assigned product team.", amount: 0 }];
         const shares = await listEmployeeCostLines(currency, period, ids);
-        return shares.map((line) => ({ label: `${line.name} · ${productName(line.productId)}`, amount: line.amountMinor }));
+        return shares.filter((line) => line.amountMinor !== 0).map((line) => ({ label: `${line.name} · ${productName(line.productId)}`, amount: line.amountMinor }));
       }
       if (categoryId === "infrastructure") {
         if (canViewCompanyInfrastructure(profile.role) && company && productId === "all") {
@@ -147,7 +147,7 @@ export default function OverviewPage() {
         const ids = infrastructureLineProductIds(profile, productId, (products.data ?? []).map((product) => product.id));
         if (ids.length === 0) return [];
         const items = await listInfrastructureLines(currency, period, ids);
-        return items.filter((item) => item.status === "posted").map((item) => ({ label: `${item.name} · ${productName(item.productId)}`, amount: item.amountMinor }));
+        return items.filter((item) => item.status === "posted" && item.amountMinor !== 0).map((item) => ({ label: `${item.name} · ${productName(item.productId)}`, amount: item.amountMinor }));
       }
       if (categoryId === "marketing_costs") {
         if (company && productId === "all") {
@@ -156,7 +156,7 @@ export default function OverviewPage() {
         }
         const ids = productId === "all" ? profile.productIds : [productId];
         const items = await listMarketingCostLines(currency, period, ids);
-        return items.filter((item) => item.status === "posted").map((item) => ({ label: item.name, amount: item.amountMinor }));
+        return items.filter((item) => item.status === "posted" && item.amountMinor !== 0).map((item) => ({ label: item.name, amount: item.amountMinor }));
       }
       if (categoryId === "ai_costs") {
         if (company && productId === "all") {
@@ -165,7 +165,7 @@ export default function OverviewPage() {
         }
         const ids = productId === "all" ? profile.productIds : [productId];
         const items = await listAiCostLines(currency, period, ids);
-        return items.filter((item) => item.status === "posted").map((item) => ({ label: item.platformName || item.name, amount: item.amountMinor }));
+        return items.filter((item) => item.status === "posted" && item.amountMinor !== 0).map((item) => ({ label: item.platformName || item.name, amount: item.amountMinor }));
       }
       if (company && productId === "all") {
         const items = await listExpenses(currency, period);
@@ -173,7 +173,7 @@ export default function OverviewPage() {
       }
       const ids = productId === "all" ? profile.productIds : [productId];
       const items = await listExpenseLines(currency, period, ids);
-      return items.filter((item) => item.status === "posted" && item.categoryId === categoryId).map((item) => ({ label: item.name, amount: item.amountMinor }));
+      return items.filter((item) => item.status === "posted" && item.amountMinor !== 0 && item.categoryId === categoryId).map((item) => ({ label: item.name, amount: item.amountMinor }));
     },
   });
 

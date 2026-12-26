@@ -10,6 +10,7 @@ import { periodLabel, previousPeriod } from "@shared/periods";
 import { AI_BILLING_PERIODS, AI_BILLING_TYPES, AI_PROVIDERS, CURRENCIES, RECURRENCE_STATUSES, type AiBillingType, type AiCostRecord, type AllocationMethod, type ExpenseType, type RecurrenceStatus } from "@shared/types";
 import { KpiInfo } from "@/components/kpi-card";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
+import { allocatedProductListLabel } from "@/lib/allocation-display";
 import { DonutChart } from "@/components/charts";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -57,13 +58,8 @@ function slicesFrom(map: Map<string, number>, label: (id: string) => string) {
   return [...map.entries()].filter(([, amount]) => amount !== 0).sort((a, b) => b[1] - a[1]).map(([id, amountMinor]) => ({ id, label: label(id), amountMinor }));
 }
 
-function allocationLabel(record: { allocations?: { productId: string; percentBps: number }[]; productIds?: string[]; productId?: string | null }, productName: (id: string) => string): string {
-  if (record.allocations && record.allocations.length > 0) {
-    return record.allocations.map((slice) => `${productName(slice.productId)} ${(slice.percentBps / 100).toFixed(0)}%`).join(", ");
-  }
-  if ((record.productIds ?? []).length > 0) return record.productIds!.map(productName).join(", ");
-  if (record.productId) return productName(record.productId);
-  return "Unallocated";
+function allocationLabel(record: { allocations?: { productId: string; percentBps?: number; amountMinor?: number }[]; productIds?: string[]; productId?: string | null }, productName: (id: string) => string): string {
+  return allocatedProductListLabel(record, productName);
 }
 
 export default function AiCostsPage() {
@@ -151,7 +147,7 @@ export default function AiCostsPage() {
       const shared = (lines.data ?? []).filter((record) => record.status === "posted" && !owned.has(record.aiCostId || record.expenseId) && matches(record)).map((record) => ({
         ...record,
         id: record.aiCostId || record.expenseId,
-        allocations: [],
+        allocations: record.productId ? [{ productId: record.productId, amountMinor: record.amountMinor }] : [],
         lineIds: [],
         notes: "",
         expenseType: "direct" as const,
@@ -169,7 +165,7 @@ export default function AiCostsPage() {
     }
     return (lines.data ?? []).filter((record) => record.status === "posted" && matches(record)).map((record) => ({
       ...record,
-      allocations: [],
+      allocations: record.productId ? [{ productId: record.productId, amountMinor: record.amountMinor }] : [],
       lineIds: [],
       notes: "",
       expenseType: "direct" as const,
@@ -259,15 +255,15 @@ export default function AiCostsPage() {
     try {
       const amountMinor = parseMoneyToMinor(values.amount);
       if (amountMinor === 0) throw new Error("Amount cannot be zero.");
-      const expenseType: ExpenseType = allocatedCount === 0 ? "company" : allocatedCount === 1 ? "direct" : "shared";
-      if (productHead && expenseType === "company") throw new Error("Allocate this AI cost to one or more assigned products.");
+      if (productHead && allocatedCount === 0) throw new Error("Allocate this AI cost to one or more assigned products.");
       const allocations = rowsToAllocation({
         amountMinor,
-        expenseType,
-        method: expenseType === "direct" ? "direct" : method,
+        expenseType: allocatedCount === 0 ? "company" : "shared",
+        method,
         rows,
         revenueWeights: weights,
       });
+      const expenseType: ExpenseType = allocations.length === 0 ? "company" : allocations.length === 1 ? "direct" : "shared";
       const billingType = normalizeAiBillingType(values.billingType);
       const provider = values.providerChoice === "Other" ? normalizeAiProvider(values.customProvider) : normalizeAiProvider(values.providerChoice);
       setPending(true);

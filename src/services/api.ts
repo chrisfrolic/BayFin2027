@@ -15,7 +15,7 @@ import {
 } from "firebase/firestore";
 import { commonEmployeeGroupName, commonEmployeeTeamId, compareEmployeeCostNames } from "@shared/employee-costs";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeCostType, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, planRecurringFutureUpdate, recurringOccurrenceId, seriesFromExpense, seriesTemplateFromExpense } from "@shared/recurring-expenses";
-import { prepareAllocation, summaryDocId } from "@shared/finance";
+import { assertAllocationSlices, prepareAllocation, summaryDocId } from "@shared/finance";
 import { CURRENCIES, normalizeRole, type AccountStatus, type AppSettings, type Category, type CommonEmployeeCost, type Employee, type EmployeeAllocation, type EmployeeCostLine, type ExpenseLine, type ExpenseRecord, type FinancialSummary, type InfrastructureCost, type InfrastructureLine, type ManagedUser, type Product, type ProductFigures, type RevenueRecord, type Role, type UserProfile } from "@shared/types";
 import { companyAccessForRole, managedUserDocId, statusFromDisabled } from "@shared/user-management";
 import { FunctionsError, httpsCallable } from "firebase/functions";
@@ -548,6 +548,7 @@ async function writeExpenseAudit(_expenseId: string, _action: string, _actor: st
 }
 
 export async function saveExpense(input: ExpenseWrite, actor: string): Promise<void> {
+  assertAllocationSlices(input.amountMinor, input.allocations, input.expenseType === "company");
   await requireAssignedWriter(input.allocations.map((slice) => slice.productId));
   const now = new Date().toISOString();
   const costType = normalizeCostType(input.costType);
@@ -950,6 +951,7 @@ export async function saveInfrastructure(
   actor: string,
   recompute = true,
 ): Promise<void> {
+  assertAllocationSlices(input.amountMinor, input.allocations);
   await requireAssignedWriter(input.allocations.map((slice) => slice.productId));
   const existing = await getDoc(doc(database(), "infrastructure_costs", input.id));
   await requireSelectableInfrastructureCategory(input.infraCategory, existing.exists() ? String(existing.data().infraCategory ?? "") : undefined);
@@ -1052,6 +1054,7 @@ export async function saveCommonEmployeeCost(input: Omit<CommonEmployeeCost, "up
     method: "percentage",
     rows: input.allocations.map((slice) => ({ productId: slice.productId, percentBps: slice.percentBps })),
   });
+  assertAllocationSlices(monthlyCostMinor, allocations);
   const now = new Date().toISOString();
   const requestedId = input.id.trim();
   const id = requestedId || newId("common_employee_costs");
@@ -1131,6 +1134,13 @@ export async function saveEmployee(input: Omit<Employee, "updatedAt">, actor: st
     createdBy: saved.createdBy,
   });
   await refreshEmployeeShareProfiles(saved);
+  const periods = new Set<string>([currentPeriod()]);
+  const allocations = await getDocs(query(collection(database(), "employee_allocations"), where("employeeId", "==", saved.id)));
+  for (const allocation of allocations.docs) {
+    const data = allocation.data() as { currency?: string; financialPeriod?: string };
+    if (data.currency === saved.currency && data.financialPeriod) periods.add(data.financialPeriod);
+  }
+  for (const period of periods) await recomputePeriod(saved.currency, period);
 }
 
 export async function listAllocations(currency: string, period: string): Promise<EmployeeAllocation[]> {
@@ -1182,24 +1192,30 @@ async function refreshEmployeeShareProfiles(employee: Employee): Promise<void> {
 
 export async function saveAllocation(input: Omit<EmployeeAllocation, "updatedAt" | "allocationTotalMinor">, actor: string, recompute = true): Promise<void> {
   await requireOperationsProfile();
+  const allocations = prepareAllocation({
+    amountMinor: input.monthlyCostMinor,
+    method: "percentage",
+    rows: input.allocations.map((slice) => ({ productId: slice.productId, percentBps: slice.percentBps })),
+  });
+  assertAllocationSlices(input.monthlyCostMinor, allocations);
   const now = new Date().toISOString();
   await setDoc(doc(database(), "employee_allocations", input.id), {
     employeeId: input.employeeId,
     financialPeriod: input.financialPeriod,
     currency: input.currency,
     monthlyCostMinor: input.monthlyCostMinor,
-    allocations: input.allocations,
-    allocationTotalMinor: input.allocations.reduce((sum, slice) => sum + slice.amountMinor, 0),
-    productIds: [...new Set(input.allocations.map((slice) => slice.productId))],
+    allocations,
+    allocationTotalMinor: allocations.reduce((sum, slice) => sum + slice.amountMinor, 0),
+    productIds: [...new Set(allocations.map((slice) => slice.productId))],
     illustrative: input.illustrative,
     createdAt: input.createdAt || now,
     updatedAt: now,
     createdBy: input.createdBy || actor,
   });
   await updateDoc(doc(database(), "employees", input.employeeId), {
-    productIds: [...new Set(input.allocations.map((slice) => slice.productId))],
+    productIds: [...new Set(allocations.map((slice) => slice.productId))],
     updatedAt: now,
-  }).catch(() => undefined);
+  });
   if (recompute) await recomputePeriod(input.currency, input.financialPeriod);
 }
 

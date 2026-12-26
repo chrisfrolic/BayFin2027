@@ -257,6 +257,22 @@ export function prepareAllocation(input: {
   }));
 }
 
+export function assertAllocationSlices(amountMinor: number, allocations: AllocationSlice[], allowEmpty = false): void {
+  assertIntegerMinor(amountMinor, "Amount");
+  if (allocations.length === 0) {
+    if (allowEmpty) return;
+    throw new FinanceInputError("Allocate this cost across products.");
+  }
+  const productIds = allocations.map((slice) => slice.productId);
+  if (productIds.some((productId) => !productId) || new Set(productIds).size !== productIds.length) {
+    throw new FinanceInputError("Each product can only appear once in an allocation.");
+  }
+  const allocated = allocations.reduce((sum, slice) => sum + slice.amountMinor, 0);
+  if (allocated !== amountMinor) throw new FinanceInputError("Allocated amounts must equal the transaction amount.");
+  const percentBps = allocations.reduce((sum, slice) => sum + slice.percentBps, 0);
+  if (percentBps !== 10_000) throw new FinanceInputError("Allocations must equal 100%.");
+}
+
 function bucketOf(map: Map<string, Bucket>, productId: string): Bucket {
   let bucket = map.get(productId);
   if (!bucket) {

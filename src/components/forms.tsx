@@ -38,7 +38,10 @@ export function rowsToAllocation(input: {
   revenueWeights: { productId: string; weight: number }[];
 }): AllocationSlice[] {
   const rows = input.rows.filter((row) => row.productId);
-  if (input.expenseType === "company" && rows.length === 0) return [];
+  if (rows.length === 0) {
+    if (input.expenseType === "company") return [];
+    throw new FinanceInputError("Choose at least one product.");
+  }
   if (input.expenseType === "direct") {
     if (!rows[0]) throw new FinanceInputError("Choose the product that owns this expense.");
     return prepareAllocation({ amountMinor: input.amountMinor, method: "direct", rows: [{ productId: rows[0].productId }] });
@@ -55,18 +58,27 @@ export function rowsToAllocation(input: {
     });
   }
   if (input.method === "manual") {
+    if (rows.some((row) => row.amount.trim() === "")) throw new FinanceInputError("Enter an allocated amount for each product.");
     return prepareAllocation({
       amountMinor: input.amountMinor,
       method: "manual",
-      rows: rows.map((row) => ({ productId: row.productId, amountMinor: parseMoneyToMinor(row.amount || "0") })),
+      rows: rows.map((row) => ({ productId: row.productId, amountMinor: parseMoneyToMinor(row.amount) })),
     });
   }
-  const percentageRows = rows.filter((row) => row.percent.trim() !== "");
-  if (percentageRows.length === 0) throw new FinanceInputError("Enter allocation percentages with up to 2 decimals.");
+  if (rows.some((row) => row.percent.trim() === "")) {
+    if (rows.length === 1) {
+      return prepareAllocation({
+        amountMinor: input.amountMinor,
+        method: "percentage",
+        rows: [{ productId: rows[0].productId, percentBps: 10_000 }],
+      });
+    }
+    throw new FinanceInputError("Enter an allocation percentage for every selected product.");
+  }
   return prepareAllocation({
     amountMinor: input.amountMinor,
     method: "percentage",
-    rows: percentageRows.map((row) => ({ productId: row.productId, percentBps: percentToBps(row.percent) })),
+    rows: rows.map((row) => ({ productId: row.productId, percentBps: percentToBps(row.percent) })),
   });
 }
 
@@ -79,6 +91,7 @@ export function AllocationEditor({
   rows,
   onRows,
   revenueWeights,
+  lockMethod = false,
 }: {
   products: Product[];
   amountMinor: number | null;
@@ -88,6 +101,7 @@ export function AllocationEditor({
   rows: AllocationRow[];
   onRows: (rows: AllocationRow[]) => void;
   revenueWeights: { productId: string; weight: number }[];
+  lockMethod?: boolean;
 }) {
   const choices = products.filter((product) => !product.archived || rows.some((row) => row.productId === product.id));
   let preview: AllocationSlice[] = [];
@@ -106,7 +120,7 @@ export function AllocationEditor({
     <div className="rounded-xl border border-[#E6E8EF] bg-[#F8F9FC] p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium text-[#12141A]">Allocation</p>
-        {expenseType !== "direct" ? (
+        {expenseType !== "direct" && !lockMethod ? (
           <select className={`${controlClass} max-w-56`} value={method} onChange={(event) => onMethod(event.target.value as AllocationMethod)}>
             {Object.entries(ALLOCATION_LABEL)
               .filter(([key]) => key !== "direct")
@@ -117,7 +131,7 @@ export function AllocationEditor({
               ))}
           </select>
         ) : (
-          <span className="text-xs text-[#667085]">Direct expenses are assigned to one product.</span>
+          <span className="text-xs text-[#667085]">{expenseType === "direct" ? "Direct expenses are assigned to one product." : "Percentage allocation"}</span>
         )}
       </div>
       <div className="space-y-2">
@@ -128,7 +142,7 @@ export function AllocationEditor({
               <select className={controlClass} value={row.productId} onChange={(event) => update(index, { productId: event.target.value })}>
                 <option value="">Select product</option>
                 {choices.map((product) => (
-                  <option key={product.id} value={product.id}>
+                  <option key={product.id} value={product.id} disabled={rows.some((other, otherIndex) => otherIndex !== index && other.productId === product.id)}>
                     {product.name}
                   </option>
                 ))}
