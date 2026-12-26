@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from "firebase/firestore";
+import { seedApprovedUsers } from "./seed-approved";
 
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
@@ -67,6 +68,15 @@ describe("product employee cost access", () => {
       await setDoc(doc(db, "users", "reviews"), profile("product_manager", ["bayreviews"], false));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", [], true));
       await setDoc(doc(db, "users", "assigned"), profile("viewer", ["bayengage"], false));
+      await seedApprovedUsers(db, [
+        { uid: "admin", role: "admin" },
+        { uid: "finance", role: "hr_finance" },
+        { uid: "engage", role: "product_manager", productIds: ["bayengage"] },
+        { uid: "head", role: "product_head", productIds: ["bayengage"] },
+        { uid: "reviews", role: "product_manager", productIds: ["bayreviews"] },
+        { uid: "viewer", role: "viewer" },
+        { uid: "assigned", role: "viewer", productIds: ["bayengage"] },
+      ], stamp);
       await setDoc(doc(db, "employees", "emp-01"), {
         employeeCode: "TB-001",
         name: "Asha Raman",

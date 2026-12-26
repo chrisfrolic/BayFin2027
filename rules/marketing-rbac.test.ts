@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { seedApprovedUsers } from "./seed-approved";
 
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
@@ -101,6 +102,15 @@ describe("marketing cost RBAC", () => {
       await setDoc(doc(db, "users", "legacy"), profile("product_manager", ["bayengage"], false));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", ["bayengage"], true));
       await setDoc(doc(db, "users", "empty"), profile("viewer", [], true));
+      await seedApprovedUsers(db, [
+        { uid: "admin", role: "admin" },
+        { uid: "finance", role: "hr_finance" },
+        { uid: "head", role: "product_head", productIds: ["bayengage"] },
+        { uid: "multi", role: "product_head", productIds: ["bayengage", "bayreviews"] },
+        { uid: "legacy", role: "product_manager", productIds: ["bayengage"] },
+        { uid: "viewer", role: "viewer", productIds: ["bayengage"] },
+        { uid: "empty", role: "viewer" },
+      ], stamp);
       await setDoc(doc(db, "marketing_costs", "mkt-shared"), marketingCost());
       await setDoc(doc(db, "marketing_cost_lines", "mkt-shared_bayengage"), marketingLine("bayengage", 20_000));
       await setDoc(doc(db, "marketing_cost_lines", "mkt-shared_bayreviews"), marketingLine("bayreviews", 20_000));

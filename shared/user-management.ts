@@ -8,6 +8,7 @@ export const MANAGED_PRODUCTS = ILLUSTRATIVE_PRODUCTS.map((product) => ({
 
 export const CANONICAL_PRODUCT_IDS = MANAGED_PRODUCTS.map((product) => product.id);
 
+export const ALLOWED_EMAIL_DOMAIN = "targetbay.com";
 export const UNREGISTERED_ACCESS_MESSAGE = "This email is not registered in BayIQ. Contact the Admin.";
 export const INACTIVE_ACCESS_MESSAGE = "This account is inactive. Contact the Admin.";
 
@@ -27,6 +28,11 @@ export interface ProductChoice {
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+export function isAllowedTargetBayEmail(email: string): boolean {
+  const normalized = normalizeEmail(email);
+  return normalized.endsWith(`@${ALLOWED_EMAIL_DOMAIN}`) && normalized.length > ALLOWED_EMAIL_DOMAIN.length + 1;
 }
 
 export function managedUserDocId(email: string): string {
@@ -80,8 +86,8 @@ export function parseManagedUserInput(raw: unknown, allowedIds: Set<string>): Ma
   if (displayName.length < 2 || displayName.length >= 80) {
     throw new Error("Enter a full name between 2 and 79 characters.");
   }
-  if (!email.includes("@") || email.length > 160 || email !== normalizeEmail(email)) {
-    throw new Error("Enter a valid email address.");
+  if (!email.includes("@") || email.length > 160 || email !== normalizeEmail(email) || !isAllowedTargetBayEmail(email)) {
+    throw new Error("Enter a TargetBay email address.");
   }
   if (!(ROLES as readonly string[]).includes(role)) {
     throw new Error("Choose a valid role.");
@@ -108,12 +114,10 @@ export function decideLoginMapping(input: {
   managedStatus: AccountStatus | null;
   managedUid: string | null;
 }): LoginDecision {
-  if (input.uidProfileExists) {
-    return input.uidDisabled ? { kind: "deny", reason: "inactive" } : { kind: "existing" };
-  }
   if (!input.managedExists) return { kind: "deny", reason: "unregistered" };
   if (input.managedUid && input.managedUid !== input.uid) return { kind: "deny", reason: "conflict" };
-  if (input.managedStatus === "inactive") return { kind: "deny", reason: "inactive" };
+  if (input.managedStatus !== "active" || input.uidDisabled) return { kind: "deny", reason: "inactive" };
+  if (input.uidProfileExists) return { kind: "existing" };
   return { kind: "bind" };
 }
 

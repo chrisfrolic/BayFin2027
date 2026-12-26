@@ -81,6 +81,16 @@ describe("user management helpers", () => {
     });
   });
 
+  it("accepts only TargetBay emails for admin-created access", () => {
+    expect(() => parseManagedUserInput({
+      displayName: "Priya Shah",
+      email: "priya@gmail.com",
+      role: "viewer",
+      productIds: ["bayengage"],
+      status: "active",
+    }, allowed)).toThrow(/TargetBay email/);
+  });
+
   it("rejects unknown products and empty Product Head assignments", () => {
     expect(() => parseManagedUserInput({
       displayName: "Priya Shah",
@@ -114,7 +124,7 @@ describe("user management helpers", () => {
       managedExists: true,
       managedStatus: "inactive",
       managedUid: "uid-1",
-    })).toEqual({ kind: "existing" });
+    })).toEqual({ kind: "deny", reason: "inactive" });
     expect(decideLoginMapping({
       uid: "uid-2",
       uidProfileExists: false,
@@ -123,6 +133,22 @@ describe("user management helpers", () => {
       managedStatus: null,
       managedUid: null,
     })).toEqual({ kind: "deny", reason: "unregistered" });
+    expect(decideLoginMapping({
+      uid: "uid-3",
+      uidProfileExists: true,
+      uidDisabled: false,
+      managedExists: false,
+      managedStatus: null,
+      managedUid: null,
+    })).toEqual({ kind: "deny", reason: "unregistered" });
+    expect(decideLoginMapping({
+      uid: "uid-1",
+      uidProfileExists: true,
+      uidDisabled: true,
+      managedExists: true,
+      managedStatus: "active",
+      managedUid: "uid-1",
+    })).toEqual({ kind: "deny", reason: "inactive" });
     expect(decideLoginMapping({
       uid: "uid-2",
       uidProfileExists: false,

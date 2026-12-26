@@ -6,10 +6,11 @@ import { filterManagedUsers, resolveManagedProducts } from "@shared/user-managem
 import { Field } from "@/components/forms";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { EmptyState, ErrorNote, LoadingBlock } from "@/components/states";
 import { ROLE_LABEL } from "@/lib/labels";
 import { controlClass, errorMessage } from "@/lib/utils";
-import { createManagedUser, listManagedUsers, setManagedUserStatus, updateManagedUser } from "@/services/api";
+import { createManagedUser, deleteManagedUser, listManagedUsers, setManagedUserStatus, updateManagedUser } from "@/services/api";
 
 const STATUS_LABEL: Record<AccountStatus, string> = {
   active: "Active",
@@ -51,6 +52,7 @@ export function UserManagement({ products }: { products: Product[] }) {
   const [editing, setEditing] = useState<ManagedUser | null>(null);
   const [form, setForm] = useState<UserFormState>(blankForm);
   const [pending, setPending] = useState(false);
+  const [removing, setRemoving] = useState<ManagedUser | null>(null);
 
   const filtered = useMemo(
     () => filterManagedUsers(users.data ?? [], { search, role, productId, status }),
@@ -117,6 +119,21 @@ export function UserManagement({ products }: { products: Product[] }) {
     }
   }
 
+  async function confirmDelete() {
+    if (!removing) return;
+    setPending(true);
+    try {
+      await deleteManagedUser(removing.id);
+      toast.success(`Deleted ${removing.displayName}`);
+      setRemoving(null);
+      await client.invalidateQueries({ queryKey: ["managed-users"] });
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
     <section className="rounded-2xl border border-[#E6E8EF] bg-white p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -179,6 +196,7 @@ export function UserManagement({ products }: { products: Product[] }) {
                       ) : (
                         <Button type="button" size="sm" variant="secondary" onClick={() => void changeStatus(user, "active")}>Activate</Button>
                       )}
+                      <Button type="button" size="sm" variant="secondary" onClick={() => setRemoving(user)}>Delete</Button>
                     </div>
                   </td>
                 </tr>
@@ -228,6 +246,16 @@ export function UserManagement({ products }: { products: Product[] }) {
           </form>
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={removing != null}
+        onOpenChange={(open) => { if (!open) setRemoving(null); }}
+        title="Delete this user?"
+        description="This removes BayIQ access immediately. The person can sign in with Google again only after Admin recreates the account. No email is sent."
+        confirmLabel="Delete user"
+        destructive
+        pending={pending}
+        onConfirm={() => void confirmDelete()}
+      />
     </section>
   );
 }

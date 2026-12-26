@@ -10,10 +10,10 @@ import { assertAppCheck, callableSecurity, requireVerifiedEmail } from "./callab
 import { recomputePeriod } from "./recompute";
 import { openReportingMonths } from "./open-month";
 import { generateRecurringAiCosts, generateRecurringExpenses, generateRecurringMarketingCosts } from "./recurring";
-import { createManagedUser, listManagedUsers, setManagedUserStatus, updateManagedUser } from "./user-management";
+import { createManagedUser, deleteManagedUser, listManagedUsers, requireActiveAppUser, setManagedUserStatus, updateManagedUser } from "./user-management";
 import { deleteCategory } from "./categories";
 
-export { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, completeViewerProvision, createManagedUser, deleteCategory, listManagedUsers, recordFailedLogin, recordLogout, setManagedUserStatus, updateManagedUser };
+export { beforeAccountCreated, beforeAccountSignedIn, completeUserMapping, completeViewerProvision, createManagedUser, deleteCategory, deleteManagedUser, listManagedUsers, recordFailedLogin, recordLogout, setManagedUserStatus, updateManagedUser };
 
 function currentFinancialPeriod(now = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -106,9 +106,9 @@ export const generateMonthlyRecurringExpenses = onSchedule(
 export const openReportingMonth = onCall(callableSecurity, async (request) => {
   assertAppCheck(request);
   const uid = requireVerifiedEmail(request);
-  const profile = await getFirestore().collection("users").doc(uid).get();
-  const role = profile.data()?.role;
-  if (!profile.exists || profile.data()?.disabled === true || (role !== "admin" && role !== "hr_finance")) {
+  const profile = await requireActiveAppUser(uid, typeof request.auth?.token.email === "string" ? request.auth.token.email : "");
+  const role = profile.role;
+  if (role !== "admin" && role !== "hr_finance") {
     throw new HttpsError("permission-denied", "Only Admin and HR / Finance can open a reporting month.");
   }
   const created = await openReportingMonths(currentFinancialPeriod());
@@ -177,9 +177,9 @@ export const recomputePeriodCallable = onCall(callableSecurity, async (request) 
   if (!/^[A-Z]{3}$/.test(currency) || !/^[0-9]{4}-[0-9]{2}$/.test(period)) {
     throw new HttpsError("invalid-argument", "Currency and month are required.");
   }
-  const profile = await getFirestore().collection("users").doc(uid).get();
-  const role = profile.data()?.role;
-  if (!profile.exists || profile.data()?.disabled === true || (role !== "admin" && role !== "hr_finance")) {
+  const profile = await requireActiveAppUser(uid, typeof request.auth?.token.email === "string" ? request.auth.token.email : "");
+  const role = profile.role;
+  if (role !== "admin" && role !== "hr_finance") {
     throw new HttpsError("permission-denied", "Only Admin and HR / Finance can recalculate a month.");
   }
   await recomputePeriod(currency, period);

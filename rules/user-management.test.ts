@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
+import { seedApprovedUsers } from "./seed-approved";
 
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
@@ -61,7 +62,11 @@ describe("user management security rules", () => {
       await setDoc(doc(db, "users", "admin"), profile("admin", [], true, "admin@targetbay.dev"));
       await setDoc(doc(db, "users", "head"), profile("product_head", ["bayengage"], false, "head@targetbay.dev"));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", ["inboxeagle"], false, "viewer@targetbay.dev"));
-      await setDoc(doc(db, "managed_users", "head%40targetbay.dev"), managed("head@targetbay.dev", "product_head", ["bayengage"]));
+      await seedApprovedUsers(db, [
+        { uid: "admin", role: "admin" },
+        { uid: "head", role: "product_head", productIds: ["bayengage"] },
+        { uid: "viewer", role: "viewer", productIds: ["inboxeagle"] },
+      ], stamp);
       await setDoc(doc(db, "products", "bayengage"), { name: "BayEngage" });
       await setDoc(doc(db, "products", "inboxeagle"), { name: "InboxEagle" });
       await setDoc(doc(db, "revenue", "rev-engage"), {
@@ -136,5 +141,21 @@ describe("user management security rules", () => {
       updatedAt: stamp,
       status: "posted",
     }));
+  });
+
+  it("denies deleted, inactive, and unregistered accounts", async () => {
+    await assertSucceeds(getDoc(doc(db("head"), "revenue", "rev-engage")));
+    await env.withSecurityRulesDisabled(async (context) => {
+      await deleteDoc(doc(context.firestore(), "managed_users", "head%40targetbay.dev"));
+      await deleteDoc(doc(context.firestore(), "users", "head"));
+    });
+    await assertFails(getDoc(doc(db("head"), "revenue", "rev-engage")));
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "users", "viewer"), { ...profile("viewer", ["inboxeagle"], false, "viewer@targetbay.dev"), status: "inactive", disabled: true });
+    });
+    await assertFails(getDoc(doc(db("viewer"), "revenue", "rev-eagle")));
+    const stranger = env.authenticatedContext("stranger", { email: "stranger@targetbay.dev", email_verified: true }).firestore();
+    await assertFails(getDoc(doc(stranger, "revenue", "rev-eagle")));
+    await assertFails(setDoc(doc(stranger, "users", "stranger"), profile("viewer", ["inboxeagle"], false, "stranger@targetbay.dev")));
   });
 });

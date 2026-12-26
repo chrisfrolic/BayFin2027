@@ -18,6 +18,11 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+function accessDeniedMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : UNREGISTERED_ACCESS_MESSAGE;
+  return /inactive|disabled/i.test(message) ? INACTIVE_ACCESS_MESSAGE : UNREGISTERED_ACCESS_MESSAGE;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -30,10 +35,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     let unsubscribeProfile = () => {};
-    let mapping = false;
     const unsubscribeAuth = onAuthStateChanged(auth, (next) => {
       unsubscribeProfile();
-      mapping = false;
       setUser(next);
       if (!next) {
         setProfile(null);
@@ -41,44 +44,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(false);
         return;
       }
+      if (!next.emailVerified) {
+        setProfile(null);
+        setAccessDenied(null);
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
       const reference = doc(database(), "users", next.uid);
-      unsubscribeProfile = onSnapshot(
-        reference,
-        (snapshot) => {
-          if (!snapshot.exists()) {
-            setProfile(null);
-            if (next.emailVerified && functions) {
-              setLoading(true);
-              if (mapping) return;
-              mapping = true;
-              void httpsCallable(functions, "completeUserMapping")()
-                .then(() => undefined)
-                .catch((error: unknown) => {
-                  const message = error instanceof Error ? error.message : UNREGISTERED_ACCESS_MESSAGE;
-                  setAccessDenied(/inactive|disabled/i.test(message) ? INACTIVE_ACCESS_MESSAGE : UNREGISTERED_ACCESS_MESSAGE);
-                  setLoading(false);
-                });
+      const watchProfile = () => {
+        unsubscribeProfile = onSnapshot(
+          reference,
+          (snapshot) => {
+            if (!snapshot.exists()) {
+              setProfile(null);
+              setAccessDenied(UNREGISTERED_ACCESS_MESSAGE);
+              setLoading(false);
               return;
             }
-            setAccessDenied(next.emailVerified ? UNREGISTERED_ACCESS_MESSAGE : null);
+            const data = snapshot.data() as Omit<UserProfile, "id">;
+            if (data.disabled === true || data.status === "inactive") {
+              setProfile(null);
+              setAccessDenied(INACTIVE_ACCESS_MESSAGE);
+              setLoading(false);
+              return;
+            }
+            setAccessDenied(null);
+            setProfile({ id: snapshot.id, ...data, role: normalizeRole(data.role) });
             setLoading(false);
-            return;
-          }
-          const data = snapshot.data() as Omit<UserProfile, "id">;
-          if (data.disabled === true) {
-            setProfile(null);
-            setAccessDenied(INACTIVE_ACCESS_MESSAGE);
-            setLoading(false);
-            return;
-          }
-          setAccessDenied(null);
-          setProfile({ id: snapshot.id, ...data, role: normalizeRole(data.role) });
+          },
+          () => {
+            void getDoc(reference).finally(() => setLoading(false));
+          },
+        );
+      };
+      if (!functions) {
+        watchProfile();
+        return;
+      }
+      void httpsCallable(functions, "completeUserMapping")()
+        .then(() => {
+          watchProfile();
+        })
+        .catch((error: unknown) => {
+          setProfile(null);
+          setAccessDenied(accessDeniedMessage(error));
           setLoading(false);
-        },
-        () => {
-          void getDoc(reference).finally(() => setLoading(false));
-        },
-      );
+        });
     });
     return () => {
       unsubscribeAuth();

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { seedApprovedUsers } from "./seed-approved";
 
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
@@ -106,6 +107,14 @@ describe("AI cost RBAC", () => {
       await setDoc(doc(db, "users", "multi"), profile("product_head", ["bayengage", "bayreviews"], false));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", ["bayengage"], true));
       await setDoc(doc(db, "users", "empty"), profile("viewer", [], true));
+      await seedApprovedUsers(db, [
+        { uid: "admin", role: "admin" },
+        { uid: "finance", role: "hr_finance" },
+        { uid: "head", role: "product_head", productIds: ["bayengage"] },
+        { uid: "multi", role: "product_head", productIds: ["bayengage", "bayreviews"] },
+        { uid: "viewer", role: "viewer", productIds: ["bayengage"] },
+        { uid: "empty", role: "viewer" },
+      ], stamp);
       await setDoc(doc(db, "ai_costs", "ai-shared"), aiCost());
       await setDoc(doc(db, "ai_cost_lines", "ai-shared_bayengage"), aiLine("bayengage", 20_000));
       await setDoc(doc(db, "ai_cost_lines", "ai-shared_bayreviews"), aiLine("bayreviews", 20_000));

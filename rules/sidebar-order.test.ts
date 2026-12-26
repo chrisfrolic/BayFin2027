@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { deleteDoc, doc, getDoc, setDoc } from "firebase/firestore";
+import { seedApprovedUsers } from "./seed-approved";
 
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
@@ -51,6 +52,12 @@ describe("global sidebar order rules", () => {
       await setDoc(doc(db, "users", "finance"), profile("hr_finance", [], true));
       await setDoc(doc(db, "users", "head"), profile("product_head", ["bayengage"], false));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", ["bayengage"], false));
+      await seedApprovedUsers(db, [
+        { uid: "admin", role: "admin" },
+        { uid: "finance", role: "hr_finance" },
+        { uid: "head", role: "product_head", productIds: ["bayengage"] },
+        { uid: "viewer", role: "viewer", productIds: ["bayengage"] },
+      ], stamp);
       await setDoc(doc(db, "settings", "sidebar"), sidebar("admin"));
     });
   });

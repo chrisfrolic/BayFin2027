@@ -313,6 +313,7 @@ export interface UserProfile {
   productIds: string[];
   companyAccess: boolean;
   disabled?: boolean;
+  status?: AccountStatus;
   lastLoginAt?: string;
   createdAt: string;
   updatedAt: string;

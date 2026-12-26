@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { seedApprovedUsers } from "./seed-approved";
 
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
@@ -48,6 +49,14 @@ describe("role-based security matrix", () => {
       await setDoc(doc(db, "users", "legacy"), profile("product_manager", ["bayengage"], false));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", ["bayengage"], false));
       await setDoc(doc(db, "users", "companyViewer"), profile("viewer", [], true));
+      await seedApprovedUsers(db, [
+        { uid: "admin", role: "admin" },
+        { uid: "finance", role: "hr_finance" },
+        { uid: "head", role: "product_head", productIds: ["bayengage"] },
+        { uid: "legacy", role: "product_manager", productIds: ["bayengage"] },
+        { uid: "viewer", role: "viewer", productIds: ["bayengage"] },
+        { uid: "companyViewer", role: "viewer" },
+      ], stamp);
       await setDoc(doc(db, "employees", "emp-01"), {
         employeeCode: "TB-001",
         name: "Asha Raman",

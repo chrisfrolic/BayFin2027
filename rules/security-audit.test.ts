@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc, writeBatch } from "firebase/firestore";
+import { seedApprovedUsers } from "./seed-approved";
 
 const hostPort = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
 const [host, portText] = hostPort.split(":");
@@ -142,6 +143,13 @@ describe("BayIQ security audit rules", () => {
       await setDoc(doc(db, "users", "head"), profile("product_head", ["bayengage"], false, "head@targetbay.dev"));
       await setDoc(doc(db, "users", "viewer"), profile("viewer", ["bayengage"], false, "viewer@targetbay.dev"));
       await setDoc(doc(db, "users", "disabled"), { ...profile("admin", [], true, "disabled@targetbay.dev"), disabled: true });
+      await seedApprovedUsers(db, [
+        { uid: "admin", role: "admin" },
+        { uid: "finance", role: "hr_finance" },
+        { uid: "head", role: "product_head", productIds: ["bayengage"] },
+        { uid: "viewer", role: "viewer", productIds: ["bayengage"] },
+        { uid: "disabled", role: "admin", status: "inactive" },
+      ], stamp);
       await setDoc(doc(db, "products", "bayengage"), {
         name: "BayEngage",
         code: "ENGAGE",

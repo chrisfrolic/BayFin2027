@@ -290,13 +290,18 @@ export async function setManagedUserStatus(id: string, status: AccountStatus): P
   await httpsCallable(callableFunctions(), "setManagedUserStatus")({ id, status });
 }
 
+export async function deleteManagedUser(id: string): Promise<void> {
+  await requireAdminProfile();
+  await httpsCallable(callableFunctions(), "deleteManagedUser")({ id });
+}
+
 export async function currentProfile(): Promise<UserProfile | null> {
   const uid = auth?.currentUser?.uid;
   if (!uid || auth?.currentUser?.emailVerified !== true) return null;
   const snap = await getDoc(doc(database(), "users", uid));
   if (!snap.exists()) return null;
   const data = snap.data() as Omit<UserProfile, "id">;
-  if (data.disabled === true) return null;
+  if (data.disabled === true || data.status === "inactive") return null;
   return { id: snap.id, ...data, role: normalizeRole(data.role) };
 }
 

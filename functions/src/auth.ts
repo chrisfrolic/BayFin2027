@@ -2,21 +2,28 @@ import { createHash } from "node:crypto";
 import { getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { beforeUserCreated, beforeUserSignedIn } from "firebase-functions/v2/identity";
-import { accessDeniedMessage } from "../../shared/user-management";
+import { accessDeniedMessage, isAllowedTargetBayEmail, managedUserDocId, normalizeEmail } from "../../shared/user-management";
 import { writeAuditLog } from "./audit";
 import { assertAppCheck, callableSecurity, requireVerifiedEmail } from "./callable-auth";
 import { completeUserMapping, mapAuthenticatedUser } from "./user-management";
 
-const ALLOWED_SIGNUP_DOMAIN = "targetbay.com";
-
-function emailAllowed(email: string | undefined): boolean {
-  return typeof email === "string" && email.toLowerCase().endsWith(`@${ALLOWED_SIGNUP_DOMAIN}`);
+async function approvedDirectoryRecord(email: string | undefined) {
+  if (!email || !isAllowedTargetBayEmail(email)) return null;
+  const snap = await getFirestore().collection("managed_users").doc(managedUserDocId(normalizeEmail(email))).get();
+  return snap.exists ? snap : null;
 }
 
 export const beforeAccountCreated = beforeUserCreated(async (event) => {
   const user = event.data;
-  if (!user?.email || !emailAllowed(user.email)) {
+  if (!user?.email || !isAllowedTargetBayEmail(user.email)) {
     throw new HttpsError("permission-denied", "Ask an administrator to create a TargetBay account.");
+  }
+  const managed = await approvedDirectoryRecord(user.email);
+  if (!managed) {
+    throw new HttpsError("permission-denied", accessDeniedMessage("unregistered"));
+  }
+  if (managed.data()?.status !== "active") {
+    throw new HttpsError("permission-denied", accessDeniedMessage("inactive"));
   }
   await writeAuditLog({
     action: "signup",
@@ -32,23 +39,9 @@ export const beforeAccountSignedIn = beforeUserSignedIn(async (event) => {
   if (!user?.uid) {
     throw new HttpsError("permission-denied", "Sign-in is not allowed.");
   }
-  if (user.emailVerified === true) {
-    const mapped = await mapAuthenticatedUser(user.uid, user.email ?? "", user.displayName ?? "");
-    if (!mapped.ok) {
-      throw new HttpsError("permission-denied", accessDeniedMessage(mapped.reason));
-    }
-  } else {
-    const profile = await getFirestore().collection("users").doc(user.uid).get();
-    if (profile.exists && profile.data()?.disabled === true) {
-      await writeAuditLog({
-        action: "login_blocked_disabled",
-        collection: "auth",
-        documentId: user.uid,
-        actor: user.uid,
-        authType: "app_user",
-      });
-      throw new HttpsError("permission-denied", "This account is disabled.");
-    }
+  const mapped = await mapAuthenticatedUser(user.uid, user.email ?? "", user.displayName ?? "");
+  if (!mapped.ok) {
+    throw new HttpsError("permission-denied", accessDeniedMessage(mapped.reason));
   }
   await writeAuditLog({
     action: "login",

@@ -10,10 +10,11 @@ import {
 } from "../../shared/categories";
 import { infrastructureCategoryUsageIds } from "../../shared/infrastructure-categories";
 import { assertAppCheck, callableSecurity, requireVerifiedEmail } from "./callable-auth";
+import { requireActiveAppUser } from "./user-management";
 
-async function requireAdmin(uid: string): Promise<void> {
-  const profile = await getFirestore().collection("users").doc(uid).get();
-  if (!profile.exists || profile.data()?.disabled === true || profile.data()?.role !== "admin") {
+async function requireAdmin(uid: string, email: string): Promise<void> {
+  const profile = await requireActiveAppUser(uid, email);
+  if (profile.role !== "admin") {
     throw new HttpsError("permission-denied", "Only Admin can manage categories.");
   }
 }
@@ -58,7 +59,7 @@ export async function categoryInUse(kind: CategoryKind, categoryId: string): Pro
 export const deleteCategory = onCall(callableSecurity, async (request) => {
   assertAppCheck(request);
   const uid = requireVerifiedEmail(request);
-  await requireAdmin(uid);
+  await requireAdmin(uid, typeof request.auth?.token.email === "string" ? request.auth.token.email : "");
 
   const kind = request.data?.kind;
   const id = typeof request.data?.id === "string" ? request.data.id.trim() : "";

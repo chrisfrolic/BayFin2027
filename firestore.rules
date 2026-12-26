@@ -2,8 +2,10 @@ rules_version = '2';
 // BayIQ Firestore rules. Authorization is enforced here independently of the UI.
 //
 // Assumed data model
-// users/{uid}: email, displayName, role, productIds, companyAccess, createdAt, updatedAt, optional disabled, lastLoginAt
-// managed_users/{id}: email, displayName, role, productIds, status, uid, lastLoginAt, companyAccess, createdAt, updatedAt, createdBy
+// users/{uid}: email, displayName, role, productIds, companyAccess, createdAt, updatedAt, optional disabled, status, lastLoginAt
+// managed_users/{id}: admin-approved directory keyed by encoded email. Access requires an Active directory record.
+// Invite-only: Google sign-in is not enough. Backend mapping creates users/{uid} only for Active approved emails.
+// Disabled or deleted accounts have no active runtime profile, so Firestore denies data access.
 // products/{id}: name, code, description, status, logoUrl, manager, launchDate, website, archived, illustrative, createdAt, updatedAt, createdBy
 // revenue/{id}: productId, categoryId, amountMinor, currency, transactionDate, financialPeriod, description, referenceNumber, illustrative, createdBy, createdAt, updatedAt, status
 // expenses/{id}: name, categoryId, amountMinor, currency, transactionDate, financialPeriod, vendor, productId, productIds, description, expenseType, allocationMethod, allocations, allocationTotalMinor, lineIds, notes, illustrative, createdBy, createdAt, updatedAt, status, optional costType, recurrenceStartMonth, recurrenceEndDate, recurrenceStatus, recurrenceResumeMonth, recurringSourceId, monthOverride, series
@@ -239,8 +241,9 @@ service cloud.firestore {
         && data.companyAccess is bool
         && data.createdAt is string && data.updatedAt is string
         && (!data.keys().hasAny(["disabled"]) || data.disabled is bool)
+        && (!data.keys().hasAny(["status"]) || data.status in ["active", "inactive"])
         && (!data.keys().hasAny(["lastLoginAt"]) || data.lastLoginAt == null || (data.lastLoginAt is string && data.lastLoginAt.size() <= 40))
-        && data.keys().hasOnly(["email", "displayName", "role", "productIds", "companyAccess", "createdAt", "updatedAt", "disabled", "lastLoginAt"]);
+        && data.keys().hasOnly(["email", "displayName", "role", "productIds", "companyAccess", "createdAt", "updatedAt", "disabled", "status", "lastLoginAt"]);
     }
     function expensePath(expenseId) {
       return /databases/$(database)/documents/expenses/$(expenseId);
@@ -838,6 +841,7 @@ service cloud.firestore {
         && request.resource.data.email == resource.data.email
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.get("disabled", false) == resource.data.get("disabled", false)
+        && request.resource.data.get("status", "active") == resource.data.get("status", "active")
         && request.resource.data.get("lastLoginAt", null) == resource.data.get("lastLoginAt", null);
       allow delete: if false;
     }
