@@ -9,7 +9,7 @@ import { normalizeCostType, normalizeRecurrenceStatus } from "@shared/recurring-
 import { periodLabel, previousPeriod } from "@shared/periods";
 import { COST_TYPES, CURRENCIES, MARKETING_CHANNELS, RECURRENCE_STATUSES, type AllocationMethod, type CostType, type ExpenseType, type MarketingCostRecord, type RecurrenceStatus } from "@shared/types";
 import { FinanceImportCard } from "@/components/finance-import";
-import { KpiInfo } from "@/components/kpi-card";
+import { CostKpiCard, CostKpiGrid } from "@/components/kpi-card";
 import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { DonutChart } from "@/components/charts";
@@ -371,14 +371,14 @@ export default function MarketingCostsPage() {
 
   return (
     <div className="space-y-4">
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <Stat label="Total marketing spend" value={formatMoney(currentTotal, currency)} hint={periodLabel(period)} tooltip={marketingKpiTooltips.total} />
-        <Stat label="Current month marketing spend" value={formatMoney(currentTotal, currency)} hint={`vs ${formatMoney(previousTotal, currency)} in ${periodLabel(previousPeriod(period))}`} tooltip={marketingKpiTooltips.current} />
-        <Stat label="Previous month marketing spend" value={formatMoney(previousTotal, currency)} hint={periodLabel(previousPeriod(period))} tooltip={marketingKpiTooltips.previous} />
-        <Stat label="Marketing spend growth" value={growth == null ? "—" : `${growth > 0 ? "+" : ""}${(growth / 100).toFixed(1)}%`} hint={`vs ${periodLabel(previousPeriod(period))}`} tooltip={marketingKpiTooltips.growth} />
-        <Stat label="Recurring marketing costs" value={formatMoney(recurringTotal, currency)} hint={periodLabel(period)} tooltip={marketingKpiTooltips.recurring} />
-        <Stat label="One-time marketing costs" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={marketingKpiTooltips.oneTime} />
-      </section>
+      <CostKpiGrid>
+        <CostKpiCard label="Total marketing spend" value={formatMoney(currentTotal, currency)} hint={periodLabel(period)} tooltip={marketingKpiTooltips.total} />
+        <CostKpiCard label="Current month marketing spend" value={formatMoney(currentTotal, currency)} hint={`vs ${formatMoney(previousTotal, currency)} in ${periodLabel(previousPeriod(period))}`} tooltip={marketingKpiTooltips.current} />
+        <CostKpiCard label="Previous month marketing spend" value={formatMoney(previousTotal, currency)} hint={periodLabel(previousPeriod(period))} tooltip={marketingKpiTooltips.previous} />
+        <CostKpiCard label="Marketing spend growth" value={growth == null ? "—" : `${growth > 0 ? "+" : ""}${(growth / 100).toFixed(1)}%`} hint={`vs ${periodLabel(previousPeriod(period))}`} tooltip={marketingKpiTooltips.growth} />
+        <CostKpiCard label="Recurring marketing costs" value={formatMoney(recurringTotal, currency)} hint={periodLabel(period)} tooltip={marketingKpiTooltips.recurring} />
+        <CostKpiCard label="One-time marketing costs" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={marketingKpiTooltips.oneTime} />
+      </CostKpiGrid>
 
       <section className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2">
         <Panel title="Marketing spend by category">
@@ -521,19 +521,6 @@ function safeMinor(value: string): number | null {
   } catch {
     return null;
   }
-}
-
-function Stat({ label, value, hint, tooltip }: { label: string; value: string; hint: string; tooltip: string }) {
-  return (
-    <article className="rounded-2xl border border-[#E6E8EF] bg-white px-4 py-3">
-      <div className="flex items-start gap-1">
-        <p className="text-xs font-medium text-[#667085]">{label}</p>
-        <KpiInfo label={label} tooltip={tooltip} />
-      </div>
-      <p className="mt-1 text-xl font-semibold tabular-nums text-[#12141A]">{value}</p>
-      <p className="mt-1 text-xs text-[#98A2B3]">{hint}</p>
-    </article>
-  );
 }
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {

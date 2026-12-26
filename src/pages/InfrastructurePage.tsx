@@ -8,7 +8,7 @@ import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "
 import { periodLabel, previousPeriod } from "@shared/periods";
 import { infrastructureCategoryKey, infrastructureCategoryLabel } from "@shared/infrastructure-categories";
 import { CURRENCIES, type AllocationMethod, type InfrastructureCost, type InfrastructureLine } from "@shared/types";
-import { KpiInfo } from "@/components/kpi-card";
+import { CostKpiCard, CostKpiGrid } from "@/components/kpi-card";
 import { DonutChart } from "@/components/charts";
 import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
@@ -204,14 +204,14 @@ export default function InfrastructurePage() {
 
   return (
     <div className="space-y-4">
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <Stat label="Total Infrastructure Costs" value={formatMoney(totalAmountMinor, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.total} />
-        <Stat label="Current Month Infrastructure Costs" value={formatMoney(totalAmountMinor, currency)} hint={`vs ${formatMoney(previousTotal, currency)} in ${periodLabel(previousPeriod(period))}`} tooltip={infrastructureKpiTooltips.current} />
-        <Stat label="Previous Month Infrastructure Costs" value={formatMoney(previousTotal, currency)} hint={periodLabel(previousPeriod(period))} tooltip={infrastructureKpiTooltips.previous} />
-        <Stat label="Infrastructure Cost Growth" value={growth == null ? "—" : `${growth > 0 ? "+" : ""}${(growth / 100).toFixed(1)}%`} hint={`vs ${periodLabel(previousPeriod(period))}`} tooltip={infrastructureKpiTooltips.growth} />
-        <Stat label="Recurring Infrastructure Costs" value={formatMoney(recurringTotal, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.recurring} />
-        <Stat label="One-Time Infrastructure Costs" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.oneTime} />
-      </section>
+      <CostKpiGrid>
+        <CostKpiCard label="Total Infrastructure Costs" value={formatMoney(totalAmountMinor, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.total} />
+        <CostKpiCard label="Current Month Infrastructure Costs" value={formatMoney(totalAmountMinor, currency)} hint={`vs ${formatMoney(previousTotal, currency)} in ${periodLabel(previousPeriod(period))}`} tooltip={infrastructureKpiTooltips.current} />
+        <CostKpiCard label="Previous Month Infrastructure Costs" value={formatMoney(previousTotal, currency)} hint={periodLabel(previousPeriod(period))} tooltip={infrastructureKpiTooltips.previous} />
+        <CostKpiCard label="Infrastructure Cost Growth" value={growth == null ? "—" : `${growth > 0 ? "+" : ""}${(growth / 100).toFixed(1)}%`} hint={`vs ${periodLabel(previousPeriod(period))}`} tooltip={infrastructureKpiTooltips.growth} />
+        <CostKpiCard label="Recurring Infrastructure Costs" value={formatMoney(recurringTotal, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.recurring} />
+        <CostKpiCard label="One-Time Infrastructure Costs" value={formatMoney(oneTimeTotal, currency)} hint={periodLabel(period)} tooltip={infrastructureKpiTooltips.oneTime} />
+      </CostKpiGrid>
 
       <section className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2">
         <Panel title="Infrastructure Costs by Category">
@@ -372,19 +372,6 @@ function addAmount(map: Map<string, number>, key: string, amount: number) {
 
 function slicesFrom(map: Map<string, number>, label: (id: string) => string) {
   return [...map.entries()].filter(([, amount]) => amount !== 0).sort((a, b) => b[1] - a[1]).map(([id, amountMinor]) => ({ id, label: label(id), amountMinor }));
-}
-
-function Stat({ label, value, hint, tooltip }: { label: string; value: string; hint: string; tooltip: string }) {
-  return (
-    <article className="rounded-2xl border border-[#E6E8EF] bg-white px-4 py-3">
-      <div className="flex items-start gap-1">
-        <p className="text-xs font-medium text-[#667085]">{label}</p>
-        <KpiInfo label={label} tooltip={tooltip} />
-      </div>
-      <p className="mt-1 text-xl font-semibold tabular-nums text-[#12141A]">{value}</p>
-      <p className="mt-1 text-xs text-[#98A2B3]">{hint}</p>
-    </article>
-  );
 }
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {

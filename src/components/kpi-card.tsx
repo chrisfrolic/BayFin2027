@@ -48,6 +48,37 @@ export function KpiInfo({ label, tooltip }: { label: string; tooltip: KpiTooltip
   );
 }
 
+export function CostKpiGrid({ children }: { children: ReactNode }) {
+  return (
+    <section className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {children}
+    </section>
+  );
+}
+
+export function CostKpiCard({
+  label,
+  value,
+  hint,
+  tooltip,
+}: {
+  label: string;
+  value: string;
+  hint: string;
+  tooltip: KpiTooltipCopy;
+}) {
+  return (
+    <article className="flex h-full min-h-[5.75rem] flex-col rounded-2xl border border-[#E6E8EF] bg-white px-4 py-3">
+      <div className="flex items-start gap-1">
+        <p className="text-xs font-medium text-[#667085]">{label}</p>
+        <KpiInfo label={label} tooltip={tooltip} />
+      </div>
+      <p className="mt-1 text-xl font-semibold tabular-nums text-[#12141A]">{value}</p>
+      <p className="mt-1 text-xs text-[#98A2B3]">{hint}</p>
+    </article>
+  );
+}
+
 export function KpiCard({
   label,
   value,
