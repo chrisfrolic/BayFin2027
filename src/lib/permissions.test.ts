@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UserProfile } from "@shared/types";
-import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canManageAccess, canManageCategories, canViewAllocationPercent, canViewCommonHeadcount, canViewCompanyInfrastructure, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials, canWriteInfrastructure, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, ownsAssignedProducts } from "./permissions";
+import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, canCustomizeSidebar, canManageAccess, canManageCategories, canViewAllocationPercent, canViewCommonHeadcount, canViewCompanyInfrastructure, canViewInfrastructureProduct, canViewProductEmployeeShares, canWriteAssignedFinancials, canWriteInfrastructure, employeeCostSummaryScope, employeeShareProductIds, hasCompanyAccess, infrastructureLineProductIds, ownsAssignedProducts } from "./permissions";
 import { normalizeRole } from "@shared/types";
 
 function profile(role: UserProfile["role"], productIds: string[], companyAccess = false): UserProfile {
@@ -130,5 +130,12 @@ describe("employee cost summary scope", () => {
     expect(canManageCategories("hr_finance")).toBe(false);
     expect(canManageCategories("product_head")).toBe(false);
     expect(canManageCategories("viewer")).toBe(false);
+  });
+
+  it("lets only Admin customize the global sidebar order", () => {
+    expect(canCustomizeSidebar("admin")).toBe(true);
+    expect(canCustomizeSidebar("hr_finance")).toBe(false);
+    expect(canCustomizeSidebar("product_head")).toBe(false);
+    expect(canCustomizeSidebar("viewer")).toBe(false);
   });
 });

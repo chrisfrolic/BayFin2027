@@ -21,6 +21,7 @@ rules_version = '2';
 // Category deletes are performed only by the deleteCategory callable after Admin and usage checks.
 // financial_summaries/{id}: calculated totals for one currency and month, scope company or product
 // settings/app: companyName, defaultCurrency, financialYearStartMonth, sampleData, optional closedThroughPeriod
+// settings/sidebar: moduleIds (company-wide sidebar order), updatedAt, updatedBy
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
@@ -579,6 +580,17 @@ service cloud.firestore {
         && statusOk()
         && request.resource.data.keys().hasOnly(["infrastructureId", "productId", "infraCategory", "name", "amountMinor", "totalAmountMinor", "currency", "transactionDate", "financialPeriod", "vendor", "description", "illustrative", "status"]);
     }
+    function validSidebarOrder() {
+      let ids = request.resource.data.moduleIds;
+      return ids is list
+        && ids.size() == 10
+        && ids.hasAll(["overview", "workspace", "products", "revenue", "expenses", "marketing-costs", "employees", "infrastructure", "reports", "settings"])
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedAt.size() >= 20
+        && request.resource.data.updatedAt.size() <= 40
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.keys().hasOnly(["moduleIds", "updatedAt", "updatedBy"]);
+    }
     function validCategory() {
       return text("name", 2, 80)
         && text("slug", 1, 40)
@@ -917,7 +929,7 @@ service cloud.firestore {
     }
 
     match /settings/{id} {
-      allow read: if activeProfile() && id == "app";
+      allow read: if activeProfile() && (id == "app" || id == "sidebar");
       allow create, update: if writerActive() && isAdmin() && id == "app"
         && request.resource.data.companyName is string
         && request.resource.data.companyName.size() > 0
@@ -933,7 +945,8 @@ service cloud.firestore {
             && (request.resource.data.closedThroughPeriod.size() == 0
               || request.resource.data.closedThroughPeriod.matches("^[0-9]{4}-[0-9]{2}$"))))
         && request.resource.data.keys().hasOnly(["companyName", "defaultCurrency", "financialYearStartMonth", "sampleData", "closedThroughPeriod"]);
-      allow delete: if false;
+      allow create, update: if writerActive() && isAdmin() && id == "sidebar" && validSidebarOrder();
+      allow delete: if writerActive() && isAdmin() && id == "sidebar";
     }
 
     match /{document=**} {

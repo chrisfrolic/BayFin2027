@@ -1,9 +1,11 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   setDoc,
   updateDoc,
@@ -25,6 +27,7 @@ import { sortProductsByCode } from "@/lib/product-sort";
 import { slugify } from "@/lib/utils";
 import { CATEGORY_IN_USE_MESSAGE, CATEGORY_IN_USE_REASON, categoryNameTaken, categorySelectable, type CategoryKind } from "@shared/categories";
 import { defaultInfrastructureCategories, infrastructureCategoriesToSeed } from "@shared/infrastructure-categories";
+import { DEFAULT_SIDEBAR_ORDER, isCompleteSidebarOrder, sanitizeSidebarOrder, type SidebarModuleId } from "@shared/sidebar-order";
 
 export interface AccessScope {
   company: boolean;
@@ -190,6 +193,39 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     sampleData: settings.sampleData,
     closedThroughPeriod: settings.closedThroughPeriod ?? "",
   });
+}
+
+export async function getSidebarOrder(): Promise<SidebarModuleId[]> {
+  const profile = await currentProfile();
+  if (!profile) return [...DEFAULT_SIDEBAR_ORDER];
+  const snap = await getDoc(doc(database(), "settings", "sidebar"));
+  if (!snap.exists()) return [...DEFAULT_SIDEBAR_ORDER];
+  return sanitizeSidebarOrder(snap.data().moduleIds);
+}
+
+export function subscribeSidebarOrder(onChange: () => void): () => void {
+  return onSnapshot(
+    doc(database(), "settings", "sidebar"),
+    () => onChange(),
+    () => onChange(),
+  );
+}
+
+export async function saveSidebarOrder(moduleIds: string[]): Promise<void> {
+  const profile = await requireAdminProfile();
+  if (!isCompleteSidebarOrder(moduleIds)) {
+    throw new Error("Sidebar order must include each approved module exactly once.");
+  }
+  await setDoc(doc(database(), "settings", "sidebar"), {
+    moduleIds,
+    updatedAt: new Date().toISOString(),
+    updatedBy: profile.id,
+  });
+}
+
+export async function resetSidebarOrder(): Promise<void> {
+  await requireAdminProfile();
+  await deleteDoc(doc(database(), "settings", "sidebar"));
 }
 
 export async function listUsers(): Promise<UserProfile[]> {

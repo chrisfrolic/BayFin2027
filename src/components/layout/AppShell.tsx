@@ -1,44 +1,20 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  BarChart3,
-  Layers,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Megaphone,
-  Package,
-  Receipt,
-  Server,
-  Settings,
-  Users,
-  Wallet,
-  X,
-} from "lucide-react";
+import { LogOut, Menu, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
+import { toast } from "sonner";
+import { DEFAULT_SIDEBAR_ORDER, sanitizeSidebarOrder, type SidebarModuleId } from "@shared/sidebar-order";
 import { CURRENCIES } from "@shared/types";
 import { periodLabel, reportingPeriods } from "@shared/periods";
+import { SidebarNav } from "@/components/layout/SidebarNav";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/context/AuthContext";
 import { useFilters } from "@/context/FilterContext";
 import { ROLE_LABEL } from "@/lib/labels";
-import { accessScopeKey, canAccessEmployeeCosts, canAccessInfrastructureCosts, canAccessOperationsModules, hasCompanyAccess } from "@/lib/permissions";
+import { accessScopeKey, canCustomizeSidebar, hasCompanyAccess } from "@/lib/permissions";
 import { sortProductsByCode } from "@/lib/product-sort";
-import { ensureOpenReportingMonth, listProducts } from "@/services/api";
-import { cn } from "@/lib/utils";
-
-const NAV = [
-  { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
-  { to: "/workspace", label: "Product Workspace", icon: Layers },
-  { to: "/products", label: "Products", icon: Package, operations: true },
-  { to: "/revenue", label: "Revenue", icon: Wallet },
-  { to: "/expenses", label: "Expenses", icon: Receipt },
-  { to: "/marketing-costs", label: "Marketing Costs", icon: Megaphone },
-  { to: "/employees", label: "Employee Costs", icon: Users, employeeCosts: true },
-  { to: "/infrastructure", label: "Infrastructure Costs", icon: Server, infrastructure: true },
-  { to: "/reports", label: "Reports", icon: BarChart3 },
-  { to: "/settings", label: "Settings", icon: Settings, admin: true },
-];
+import { errorMessage } from "@/lib/utils";
+import { ensureOpenReportingMonth, getSidebarOrder, listProducts, resetSidebarOrder, saveSidebarOrder, subscribeSidebarOrder } from "@/services/api";
 
 const META: Record<string, { title: string; description: string }> = {
   "/": { title: "Finance Dashboard", description: "Consolidated revenue, cost, and contribution across products" },
@@ -60,6 +36,10 @@ export function AppShell() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const products = useQuery({ queryKey: ["products", accessScopeKey(profile)], queryFn: listProducts, enabled: !!profile });
+  const sidebarOrder = useQuery({ queryKey: ["sidebar-order"], queryFn: getSidebarOrder, enabled: !!profile });
+  const [customizing, setCustomizing] = useState(false);
+  const [draftOrder, setDraftOrder] = useState<SidebarModuleId[]>(DEFAULT_SIDEBAR_ORDER);
+  const [savingOrder, setSavingOrder] = useState(false);
   const meta = META[location.pathname] ?? META["/"];
   const company = profile ? hasCompanyAccess(profile) : false;
   const visible = useMemo(() => {
@@ -88,43 +68,67 @@ export function AppShell() {
     };
   }, [profile, client]);
 
+  useEffect(() => {
+    if (!profile) return;
+    return subscribeSidebarOrder(() => {
+      void client.invalidateQueries({ queryKey: ["sidebar-order"] });
+    });
+  }, [profile, client]);
+
+  const savedOrder = sanitizeSidebarOrder(sidebarOrder.data ?? DEFAULT_SIDEBAR_ORDER);
+
+  async function saveOrder() {
+    if (!profile || !canCustomizeSidebar(profile.role)) return;
+    setSavingOrder(true);
+    try {
+      await saveSidebarOrder(draftOrder);
+      await client.invalidateQueries({ queryKey: ["sidebar-order"] });
+      setCustomizing(false);
+      toast.success("Sidebar order saved for everyone");
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setSavingOrder(false);
+    }
+  }
+
+  async function resetOrder() {
+    if (!profile || !canCustomizeSidebar(profile.role)) return;
+    setSavingOrder(true);
+    try {
+      await resetSidebarOrder();
+      await client.invalidateQueries({ queryKey: ["sidebar-order"] });
+      setDraftOrder([...DEFAULT_SIDEBAR_ORDER]);
+      setCustomizing(false);
+      toast.success("Sidebar order reset to the company default");
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setSavingOrder(false);
+    }
+  }
+
   const sidebar = (
-    <div className="flex h-full flex-col bg-[#0B1220] text-white">
-      <div className="flex items-center gap-3 px-5 py-5">
-        <div className="grid size-9 place-items-center rounded-xl bg-[#6D28D9] text-sm font-semibold">B</div>
-        <div>
-          <div className="text-sm font-semibold tracking-[0.16em]">BAYIQ</div>
-          <div className="text-[11px] text-[#98A2B3]">Finance</div>
-        </div>
-      </div>
-      <nav className="flex-1 space-y-1 px-3">
-        {NAV.filter((item) => {
-          if (!profile) return false;
-          if (item.admin && profile.role !== "admin") return false;
-          if (item.operations && !canAccessOperationsModules(profile.role)) return false;
-          if ("employeeCosts" in item && item.employeeCosts && !canAccessEmployeeCosts(profile.role)) return false;
-          if ("infrastructure" in item && item.infrastructure && !canAccessInfrastructureCosts(profile.role)) return false;
-          return true;
-        }).map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            onClick={() => setOpen(false)}
-            className={({ isActive }) =>
-              cn(
-                "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-[#D0D5DD] hover:bg-white/10 hover:text-white",
-                isActive && "bg-[#6D28D9] text-white",
-              )
-            }
-          >
-            <item.icon className="size-4" />
-            {item.label}
-          </NavLink>
-        ))}
-      </nav>
-      <div className="border-t border-white/10 px-5 py-4 text-xs leading-5 text-[#98A2B3]">One dashboard. All products. Complete financial visibility.</div>
-    </div>
+    <SidebarNav
+      profile={profile}
+      order={savedOrder}
+      customizing={customizing}
+      draftOrder={draftOrder}
+      saving={savingOrder}
+      onStartCustomize={() => {
+        setDraftOrder(savedOrder);
+        setCustomizing(true);
+      }}
+      onDraftOrder={setDraftOrder}
+      onSave={() => void saveOrder()}
+      onCancel={() => {
+        setDraftOrder(savedOrder);
+        setCustomizing(false);
+        toast.message("Sidebar changes cancelled");
+      }}
+      onReset={() => void resetOrder()}
+      onNavigate={() => setOpen(false)}
+    />
   );
 
   return (

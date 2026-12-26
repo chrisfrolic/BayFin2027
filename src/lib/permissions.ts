@@ -127,6 +127,11 @@ export function canManageAccess(role: Role): boolean {
   return role === "admin";
 }
 
+/** Only Admin can rearrange the company-wide sidebar. Other roles read the saved order. */
+export function canCustomizeSidebar(role: Role): boolean {
+  return canManageAccess(role);
+}
+
 /** Category create, disable, and delete stay with Admin, matching Settings access. */
 export function canManageCategories(role: Role): boolean {
   return canManageAccess(role);
