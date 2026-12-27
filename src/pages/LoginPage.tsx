@@ -209,7 +209,7 @@ export default function LoginPage() {
           </button>
           <p className="login-restrict">
             <Lock className="login-lock" aria-hidden="true" />
-            Access is restricted to TargetBay Google accounts registered by Admin.
+            Access is restricted to TargetBay Google accounts.
           </p>
           <Sparkline />
         </>
