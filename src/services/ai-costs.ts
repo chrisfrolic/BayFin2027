@@ -9,7 +9,7 @@ import {
   writeBatch,
   type QueryConstraint,
 } from "firebase/firestore";
-import { defaultAiCategories, aiCostTypeFromBilling, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "@shared/ai-costs";
+import { defaultAiCategories, aiCostTypeFromBilling, normalizeAiBillingPeriod, normalizeAiBillingType } from "@shared/ai-costs";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, planRecurringFutureUpdate, recurringOccurrenceId, seriesTemplateFromExpense } from "@shared/recurring-expenses";
 import { currentPeriod } from "@shared/periods";
 import type { Category, AiCostLine, AiCostRecord, UserProfile } from "@shared/types";
@@ -48,7 +48,7 @@ function asAi(record: AiCostRecord): AiCostRecord {
   const billingType = normalizeAiBillingType(record.billingType);
   return {
     ...record,
-    provider: normalizeAiProvider(record.provider),
+    provider: typeof record.provider === "string" ? record.provider : "",
     platformName: record.platformName || record.name || "",
     billingType,
     billingPeriod: normalizeAiBillingPeriod(record.billingPeriod, billingType),
@@ -128,7 +128,7 @@ export async function listAiCostLines(currency: string, period: string, productI
     ...line,
     aiCostId: line.aiCostId || line.expenseId,
     totalAmountMinor: line.amountMinor,
-    provider: normalizeAiProvider(line.provider),
+    provider: typeof line.provider === "string" ? line.provider : "",
     platformName: line.platformName ?? "",
     billingType: normalizeAiBillingType(line.billingType),
     billingPeriod: normalizeAiBillingPeriod(line.billingPeriod, normalizeAiBillingType(line.billingType)),
@@ -140,7 +140,7 @@ export async function listAiCostLines(currency: string, period: string, productI
   return pending;
 }
 
-type AiWrite = Omit<AiCostRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds"> & { previousLineIds?: string[] };
+type AiWrite = Omit<AiCostRecord, "updatedAt" | "allocationTotalMinor" | "productIds" | "lineIds" | "provider"> & { provider?: string; previousLineIds?: string[] };
 
 function aiPayload(input: AiWrite, actor: string, now: string): Omit<AiCostRecord, "id"> {
   const lineIds = input.allocations.map((slice) => `${input.id}_${slice.productId}`);
@@ -172,7 +172,7 @@ function aiPayload(input: AiWrite, actor: string, now: string): Omit<AiCostRecor
     costType,
     recurringSourceId: input.recurringSourceId ?? "",
     monthOverride: input.monthOverride === true,
-    provider: normalizeAiProvider(input.provider),
+    provider: typeof input.provider === "string" ? input.provider.trim().slice(0, 80) : "",
     platformName,
     billingType,
     billingPeriod: normalizeAiBillingPeriod(input.billingPeriod, billingType),
@@ -412,10 +412,11 @@ export async function saveAiCost(input: AiWrite & { applyScope?: "month" | "futu
   const applyScope = input.applyScope ?? "month";
   const costType = aiCostTypeFromBilling(normalizeAiBillingType(input.billingType));
   const monthOverride = costType === "recurring" && applyScope === "month";
-  const draft: AiWrite = { ...input, costType, monthOverride: monthOverride || input.monthOverride === true };
   const existingSnap = await getDoc(doc(database(), "ai_costs", input.id));
   const existing = existingSnap.exists() ? asAi({ id: existingSnap.id, ...(existingSnap.data() as Omit<AiCostRecord, "id">) }) : null;
   if (existing) await requireAssignedWriter(existing.productIds ?? []);
+  const storedProvider = existingSnap.exists() && typeof existingSnap.data()?.provider === "string" ? String(existingSnap.data()?.provider) : "";
+  const draft: AiWrite = { ...input, provider: existing ? storedProvider : (typeof input.provider === "string" ? input.provider : ""), costType, monthOverride: monthOverride || input.monthOverride === true };
   await requireSelectableCategory("ai_categories", input.categoryId, existing?.categoryId);
   const previousCurrency = existing?.currency ?? input.currency;
   const previousPeriod = existing?.financialPeriod ?? input.financialPeriod;

@@ -1,7 +1,7 @@
 import { getFirestore } from "firebase-admin/firestore";
 import { buildRecurringOccurrence, isRecurringSource, isSeriesOccurrence, normalizeRecurrenceStatus, occurrenceFromSeries, periodsToGenerate, recurringOccurrenceId } from "../../shared/recurring-expenses";
 import { normalizeMarketingChannel } from "../../shared/marketing";
-import { aiCostTypeFromBilling, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "../../shared/ai-costs";
+import { aiCostTypeFromBilling, normalizeAiBillingPeriod, normalizeAiBillingType } from "../../shared/ai-costs";
 import type { AiCostRecord, ExpenseRecord, MarketingCostRecord } from "../../shared/types";
 import { recomputePeriod } from "./recompute";
 
@@ -175,7 +175,7 @@ function aiLinePayload(next: AiCostRecord, slice: AiCostRecord["allocations"][nu
     illustrative: next.illustrative,
     status: "posted" as const,
     costType: "recurring" as const,
-    provider: normalizeAiProvider(next.provider),
+    provider: typeof next.provider === "string" ? next.provider : "",
     platformName: next.platformName || next.name,
     billingType,
     billingPeriod: normalizeAiBillingPeriod(next.billingPeriod, billingType),
@@ -219,7 +219,7 @@ export async function generateRecurringAiCosts(throughPeriod: string): Promise<n
       const billingType = normalizeAiBillingType(source.billingType);
       const next: AiCostRecord = {
         ...built,
-        provider: normalizeAiProvider(source.provider),
+        provider: typeof source.provider === "string" ? source.provider : "",
         platformName: source.platformName || source.name,
         billingType,
         billingPeriod: normalizeAiBillingPeriod(source.billingPeriod, billingType),

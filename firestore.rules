@@ -19,7 +19,7 @@ rules_version = '2';
 // infrastructure_lines/{id}: infrastructureId, productId, infraCategory, name, amountMinor (this product's allocated share), totalAmountMinor, currency, transactionDate, financialPeriod, vendor, description, illustrative, status
 // marketing_costs/{id}: expense fields plus channel, campaignName
 // marketing_cost_lines/{id}: product share of a marketing cost; amountMinor and totalAmountMinor are this product's allocated share
-// ai_costs/{id}: expense fields plus provider, platformName, billingType, billingPeriod
+// ai_costs/{id}: expense fields plus platformName, billingType, billingPeriod, and optional historical provider
 // ai_cost_lines/{id}: product share of an AI cost; amountMinor and totalAmountMinor are this product's allocated share
 // expense_categories/{id}, revenue_categories/{id}, marketing_categories/{id}, infrastructure_categories/{id}, and ai_categories/{id}: name, slug, sortOrder, active, createdAt
 // Category deletes are performed only by the deleteCategory callable after Admin and usage checks.
@@ -756,7 +756,7 @@ service cloud.firestore {
         && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() < 129
         && data.createdAt is string && data.updatedAt is string
         && data.status in ["posted", "void"]
-        && data.provider is string && data.provider.size() > 0 && data.provider.size() <= 80
+        && data.get("provider", "") is string && data.get("provider", "").size() <= 80
         && data.platformName is string && data.platformName.size() >= 2 && data.platformName.size() <= 120
         && data.billingType in ["one_time", "recurring", "usage_based"]
         && data.billingPeriod in ["one_time", "monthly", "annual", "usage"]
@@ -821,7 +821,7 @@ service cloud.firestore {
         && data.description is string && data.description.size() <= 500
         && data.illustrative is bool
         && data.status in ["posted", "void"]
-        && data.provider is string && data.provider.size() > 0 && data.provider.size() <= 80
+        && data.get("provider", "") is string && data.get("provider", "").size() <= 80
         && data.platformName is string && data.platformName.size() >= 2 && data.platformName.size() <= 120
         && data.billingType in ["one_time", "recurring", "usage_based"]
         && data.billingPeriod in ["one_time", "monthly", "annual", "usage"]

@@ -3,12 +3,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { aiCostTypeFromBilling, aiProviderFormOptions, normalizeAiBillingPeriod, normalizeAiBillingType, normalizeAiProvider } from "@shared/ai-costs";
+import { aiCostTypeFromBilling, normalizeAiBillingPeriod, normalizeAiBillingType } from "@shared/ai-costs";
 import { formatMoney, minorToInput, parseMoneyToMinor, percentChangeBps } from "@shared/money";
 import { normalizeRecurrenceStatus } from "@shared/recurring-expenses";
 import { periodLabel, previousPeriod } from "@shared/periods";
-import { AI_BILLING_PERIODS, AI_BILLING_TYPES, AI_PROVIDERS, CURRENCIES, RECURRENCE_STATUSES, type AiBillingType, type AiCostRecord, type AllocationMethod, type ExpenseType, type RecurrenceStatus } from "@shared/types";
+import { AI_BILLING_PERIODS, AI_BILLING_TYPES, CURRENCIES, RECURRENCE_STATUSES, type AiBillingType, type AiCostRecord, type AllocationMethod, type ExpenseType, type RecurrenceStatus } from "@shared/types";
 import { CostKpiCard, CostKpiGrid } from "@/components/kpi-card";
+import { AllocationPills } from "@/components/allocation-pills";
 import { AllocationEditor, emptyRow, Field, rowsToAllocation, type AllocationRow } from "@/components/forms";
 import { allocatedProductListLabel } from "@/lib/allocation-display";
 import { DonutChart } from "@/components/charts";
@@ -29,7 +30,6 @@ import { toast } from "sonner";
 
 const schema = z.object({
   platformName: z.string().trim().min(2, "Enter a platform name.").max(120),
-  providerChoice: z.string().min(1, "Choose an AI provider."),
   categoryId: z.string().min(1, "Choose a category."),
   amount: z.string().min(1, "Enter an amount."),
   currency: z.string().length(3),
@@ -73,7 +73,6 @@ export default function AiCostsPage() {
   const [method, setMethod] = useState<AllocationMethod>("percentage");
   const [rows, setRows] = useState<AllocationRow[]>([emptyRow()]);
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [providerFilter, setProviderFilter] = useState("all");
   const [billingTypeFilter, setBillingTypeFilter] = useState("all");
   const products = useQuery({ queryKey: ["products"], queryFn: listProducts });
   const categories = useQuery({ queryKey: ["categories", "ai"], queryFn: listAiCategories });
@@ -94,7 +93,6 @@ export default function AiCostsPage() {
     resolver: zodResolver(schema),
     defaultValues: {
       platformName: "",
-      providerChoice: "OpenAI",
       categoryId: "",
       amount: "",
       currency,
@@ -127,11 +125,10 @@ export default function AiCostsPage() {
 
   const tableRows = useMemo(() => {
     const query = search.toLowerCase();
-    const matches = (record: { name: string; vendor?: string; notes?: string; platformName?: string; provider?: string; categoryId: string; billingType?: string }) => {
+    const matches = (record: { name: string; vendor?: string; notes?: string; platformName?: string; categoryId: string; billingType?: string }) => {
       if (categoryFilter !== "all" && record.categoryId !== categoryFilter) return false;
-      if (providerFilter !== "all" && normalizeAiProvider(record.provider) !== providerFilter) return false;
       if (billingTypeFilter !== "all" && normalizeAiBillingType(record.billingType) !== billingTypeFilter) return false;
-      return `${record.name} ${record.vendor ?? ""} ${record.notes ?? ""} ${record.platformName ?? ""} ${record.provider ?? ""}`.toLowerCase().includes(query);
+      return `${record.name} ${record.vendor ?? ""} ${record.notes ?? ""} ${record.platformName ?? ""}`.toLowerCase().includes(query);
     };
     if (usingParents || productHead) {
       const parents = scopedParents.filter(matches);
@@ -172,7 +169,7 @@ export default function AiCostsPage() {
       billingPeriod: normalizeAiBillingPeriod(record.billingPeriod, normalizeAiBillingType(record.billingType)),
       costType: aiCostTypeFromBilling(normalizeAiBillingType(record.billingType)),
     }));
-  }, [usingParents, productHead, scopedParents, lines.data, search, categoryFilter, providerFilter, billingTypeFilter]);
+  }, [usingParents, productHead, scopedParents, lines.data, search, categoryFilter, billingTypeFilter]);
 
   const analysisRows = usingParents
     ? scopedParents
@@ -204,7 +201,6 @@ export default function AiCostsPage() {
   const visible = tableRows.slice(page * 25, page * 25 + 25);
   const exportRows = tableRows.map((record) => ({
     Date: record.transactionDate,
-    Provider: record.provider || "",
     Platform: record.platformName || record.name,
     Category: categoryName(record.categoryId),
     Amount: majorUnits(record.amountMinor),
@@ -222,7 +218,6 @@ export default function AiCostsPage() {
     setRows(record && record.allocations.length > 0 ? record.allocations.map((slice) => ({ productId: slice.productId, percent: (slice.percentBps / 100).toFixed(2), amount: minorToInput(slice.amountMinor) })) : [emptyRow()]);
     form.reset({
       platformName: record?.platformName || record?.name || "",
-      providerChoice: normalizeAiProvider(record?.provider ?? "OpenAI"),
       categoryId: record?.categoryId ?? categories.data?.[0]?.id ?? "",
       amount: record ? minorToInput(record.amountMinor) : "",
       currency: record?.currency ?? currency,
@@ -255,13 +250,12 @@ export default function AiCostsPage() {
       });
       const expenseType: ExpenseType = allocations.length === 0 ? "company" : allocations.length === 1 ? "direct" : "shared";
       const billingType = normalizeAiBillingType(values.billingType);
-      const provider = normalizeAiProvider(values.providerChoice);
       setPending(true);
       await saveAiCost({
         id: editing?.id ?? newId("ai_costs"),
         name: values.platformName,
         platformName: values.platformName,
-        provider,
+        provider: editing?.provider ?? "",
         categoryId: values.categoryId,
         amountMinor,
         currency: values.currency,
@@ -336,8 +330,6 @@ export default function AiCostsPage() {
   }
   const selectable = (products.data ?? []).filter((product) => !product.archived && (!productHead || profile?.productIds.includes(product.id)));
   const growth = percentChangeBps(currentTotal, previousTotal);
-  const providers = [...new Set([...(costs.data ?? []).map((record) => normalizeAiProvider(record.provider)), ...AI_PROVIDERS])].sort((a, b) => a.localeCompare(b));
-  const formProviders = aiProviderFormOptions(editing?.provider);
 
   return (
     <div className="space-y-4">
@@ -365,10 +357,6 @@ export default function AiCostsPage() {
           <option value="all">All categories</option>
           {(categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
         </select>
-        <select className={`${controlClass} max-w-40`} value={providerFilter} onChange={(event) => { setProviderFilter(event.target.value); setPage(0); }}>
-          <option value="all">All providers</option>
-          {providers.map((provider) => <option key={provider} value={provider}>{provider}</option>)}
-        </select>
         <select className={`${controlClass} max-w-40`} value={billingTypeFilter} onChange={(event) => { setBillingTypeFilter(event.target.value); setPage(0); }}>
           <option value="all">All billing types</option>
           {AI_BILLING_TYPES.map((type) => <option key={type} value={type}>{AI_BILLING_TYPE_LABEL[type]}</option>)}
@@ -382,18 +370,17 @@ export default function AiCostsPage() {
         <div className="overflow-x-auto rounded-2xl border border-[#E6E8EF] bg-white">
           <table className="w-full min-w-[1100px] text-sm">
             <thead className="border-b border-[#E6E8EF] text-left text-xs tracking-wide text-[#667085] uppercase">
-              <tr>{["Date", "Provider", "Platform", "Category", "Amount", "Billing", "Product allocation", "Vendor", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
+              <tr>{["Date", "Platform", "Category", "Amount", "Billing", "Product allocation", "Vendor", ""].map((label) => <th key={label} className="px-3 py-3 font-medium">{label}</th>)}</tr>
             </thead>
             <tbody>
               {visible.map((record) => (
                 <tr key={`${record.id}-${"productId" in record ? record.productId : ""}`} className="border-b border-[#F2F4F7]">
                   <td className="px-3 py-3">{record.transactionDate}</td>
-                  <td className="px-3 py-3">{record.provider || "—"}</td>
                   <td className="px-3 py-3">{record.platformName || record.name}</td>
                   <td className="px-3 py-3">{categoryName(record.categoryId)}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{formatMoney(record.amountMinor, record.currency)}</td>
                   <td className="px-3 py-3">{AI_BILLING_TYPE_LABEL[normalizeAiBillingType(record.billingType)]}{normalizeAiBillingType(record.billingType) === "recurring" && "recurrenceStatus" in record && record.recurrenceStatus ? ` · ${RECURRENCE_STATUS_LABEL[normalizeRecurrenceStatus(record.recurrenceStatus, "recurring") || "active"]}` : ""}</td>
-                  <td className="px-3 py-3">{allocationLabel(record, productName)}</td>
+                  <td className="px-3 py-3"><AllocationPills allocations={"allocations" in record && record.allocations.length > 0 ? record.allocations : (record.productIds ?? []).map((id) => ({ productId: id }))} productName={productName} /></td>
                   <td className="px-3 py-3">{record.vendor || "—"}</td>
                   <td className="px-3 py-3 text-right">
                     {writable && (usingParents || productHead) && "lineIds" in record && (record.lineIds ?? []).length > 0 ? (
@@ -421,11 +408,6 @@ export default function AiCostsPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Date"><input type="date" className={controlClass} {...form.register("transactionDate")} /></Field>
               <Field label="Financial month"><input type="month" className={controlClass} {...form.register("financialPeriod")} /></Field>
-              <Field label="AI Provider" error={form.formState.errors.providerChoice?.message}>
-                <select className={controlClass} {...form.register("providerChoice")}>
-                  {formProviders.map((provider) => <option key={provider} value={provider}>{provider}</option>)}
-                </select>
-              </Field>
               <Field label="Platform Name" error={form.formState.errors.platformName?.message}><input className={controlClass} {...form.register("platformName")} /></Field>
               <Field label="Cost Category" error={form.formState.errors.categoryId?.message}>
                 <select className={controlClass} {...form.register("categoryId")}>{(categories.data ?? []).filter((category) => category.active).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select>

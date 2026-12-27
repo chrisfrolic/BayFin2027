@@ -44,7 +44,6 @@ const REPORTS = [
   ["ai", "Monthly AI expenditure"],
   ["ai-categories", "Category-wise AI expenditure"],
   ["ai-products", "Product-wise AI expenditure"],
-  ["ai-providers", "Provider-wise AI expenditure"],
   ["ai-recurring", "Recurring AI expenditure"],
   ["ai-onetime", "One-time AI expenditure"],
   ["employees", "Employee cost"],
@@ -274,19 +273,10 @@ export default function ReportsPage() {
               Currency: record.currency,
             })));
           }
-          if (report === "ai-providers") {
-            const totals = new Map<string, number>();
-            for (const record of posted) totals.set(`${record.financialPeriod}|${record.provider || "Unspecified"}`, (totals.get(`${record.financialPeriod}|${record.provider || "Unspecified"}`) ?? 0) + record.amountMinor);
-            return [...totals.entries()].map(([key, amount]) => {
-              const [itemPeriod, provider] = key.split("|");
-              return { Period: periodLabel(itemPeriod), Provider: provider, Amount: majorUnits(amount), Currency: currency };
-            });
-          }
           const filtered = posted.filter((record) => report === "ai-recurring" ? normalizeAiBillingType(record.billingType) === "recurring" : report === "ai-onetime" ? normalizeAiBillingType(record.billingType) === "one_time" : true);
           return filtered.map((record) => ({
             Date: record.transactionDate,
             Period: record.financialPeriod,
-            Provider: record.provider,
             Platform: record.platformName || record.name,
             Category: aiNames.get(record.categoryId) ?? record.categoryId,
             Vendor: record.vendor,
@@ -309,19 +299,10 @@ export default function ReportsPage() {
         if (report === "ai-products") {
           return posted.map((record) => ({ Period: record.financialPeriod, Product: productName(record.productId), Name: record.platformName || record.name, Amount: majorUnits(record.amountMinor), Currency: record.currency }));
         }
-        if (report === "ai-providers") {
-          const totals = new Map<string, number>();
-          for (const record of posted) totals.set(`${record.financialPeriod}|${record.provider || "Unspecified"}`, (totals.get(`${record.financialPeriod}|${record.provider || "Unspecified"}`) ?? 0) + record.amountMinor);
-          return [...totals.entries()].map(([key, amount]) => {
-            const [itemPeriod, provider] = key.split("|");
-            return { Period: periodLabel(itemPeriod), Provider: provider, Amount: majorUnits(amount), Currency: currency };
-          });
-        }
         const filtered = posted.filter((record) => report === "ai-recurring" ? normalizeAiBillingType(record.billingType) === "recurring" : report === "ai-onetime" ? normalizeAiBillingType(record.billingType) === "one_time" : true);
         return filtered.map((record) => ({
           Date: record.transactionDate,
           Period: record.financialPeriod,
-          Provider: record.provider,
           Platform: record.platformName || record.name,
           Category: aiNames.get(record.categoryId) ?? record.categoryId,
           Vendor: record.vendor,
